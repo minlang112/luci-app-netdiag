@@ -1,6 +1,6 @@
 #!/bin/sh
-# rpcd backend for luci-app-demo (ubus object: luci.demo)
-# rpcd invokes this script as: demo list | demo call <method> <json-args>
+# rpcd backend for luci-app-netdiag (ubus object: luci.netdiag)
+# rpcd invokes this script as: luci.netdiag list | netdiag call <method> <json-args>
 
 case "$1" in
 	list)
@@ -14,7 +14,7 @@ EOF
 	call)
 		case "$2" in
 			status)
-				enabled="$(uci -q get demo.main.enabled)"
+				enabled="$(uci -q get netdiag.main.enabled)"
 				[ -n "$enabled" ] || enabled=0
 				printf '{"enabled":%s}\n' "$enabled"
 				;;

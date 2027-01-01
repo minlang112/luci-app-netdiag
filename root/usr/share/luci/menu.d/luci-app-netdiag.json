@@ -1,0 +1,14 @@
+{
+	"admin/services/netdiag": {
+		"title": "Netdiag",
+		"order": 90,
+		"action": {
+			"type": "view",
+			"path": "netdiag/main"
+		},
+		"depends": {
+			"acl": [ "luci-app-netdiag" ],
+			"uci": { "netdiag": true }
+		}
+	}
+}

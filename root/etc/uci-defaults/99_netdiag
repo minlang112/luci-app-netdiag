@@ -1,5 +1,5 @@
 #!/bin/sh
 # Optional uci-defaults hook for one-time setup after installation.
 # Keep it idempotent: it may run again on firmware upgrades.
-[ -f /etc/config/demo ] || exit 0
+[ -f /etc/config/netdiag ] || exit 0
 exit 0

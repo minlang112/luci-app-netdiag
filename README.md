@@ -1,21 +1,20 @@
-# luci-app-demo — OpenWrt 25.12 / LibWrt LuCI 开发模板
+# luci-app-netdiag — OpenWrt 25.12 / LibWrt LuCI 开发模板
 
 Minimal, working LuCI application skeleton (JS view + rpcd + ACL + UCI).
 Use it as a starting point for new LuCI apps.
 
-GitHub template repo: <https://github.com/minlang112/luci-app-template>
-(click **Use this template** → Create a new repository, then rename).
+GitHub repo: <https://github.com/minlang112/luci-app-netdiag>
 
 ## Layout
 
 ```
 Makefile
-htdocs/luci-static/resources/view/demo/main.js   JS view (form + rpc)
-root/etc/config/demo                              default UCI config
-root/etc/uci-defaults/99_demo                     optional one-time setup
-root/usr/libexec/rpcd/demo                        rpcd backend (must be +x)
-root/usr/share/luci/menu.d/luci-app-demo.json     menu registration
-root/usr/share/rpcd/acl.d/luci-app-demo.json      ACL for uci + ubus methods
+htdocs/luci-static/resources/view/netdiag/main.js   JS view (form + rpc)
+root/etc/config/netdiag                              default UCI config
+root/etc/uci-defaults/99_netdiag                     optional one-time setup
+root/usr/libexec/rpcd/luci.netdiag                        rpcd backend (must be +x)
+root/usr/share/luci/menu.d/luci-app-netdiag.json     menu registration
+root/usr/share/rpcd/acl.d/luci-app-netdiag.json      ACL for uci + ubus methods
 ```
 
 ## Why it gets discovered (important)
@@ -36,14 +35,14 @@ its end), so no extra `$(eval $(call BuildPackage,...))` line is needed.
 
 ```sh
 cd /home/minlang/test/libwrt
-cp -r /path/to/luci-app-demo package/luci-app-demo
-make menuconfig          # LuCI -> Applications -> luci-app-demo
-make package/luci-app-demo/compile V=s
+cp -r /path/to/luci-app-netdiag package/luci-app-netdiag
+make menuconfig          # LuCI -> Applications -> luci-app-netdiag
+make package/luci-app-netdiag/compile V=s
 ```
 
-After flashing/installing: menu entry is under **Services -> Demo**.
+After flashing/installing: menu entry is under **Services -> Netdiag**.
 
 ## Rename to your app
 
-Replace `demo` -> `yourapp` and `luci-app-demo` -> `luci-app-yourapp` across
+Replace `netdiag` -> `yourapp` and `luci-app-netdiag` -> `luci-app-yourapp` across
 file contents and file/directory names. Keep the `# call BuildPackage` line.

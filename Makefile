@@ -9,13 +9,13 @@
 
 include $(TOPDIR)/rules.mk
 
-PKG_NAME:=luci-app-demo
+PKG_NAME:=luci-app-netdiag
 PKG_VERSION:=0.1.0
 PKG_RELEASE:=1
 PKG_LICENSE:=Apache-2.0
 
-LUCI_TITLE:=LuCI support for Demo
-LUCI_DESCRIPTION:=Demo LuCI application template for OpenWrt 25.12
+LUCI_TITLE:=LuCI support for Netdiag
+LUCI_DESCRIPTION:=Netdiag LuCI application template for OpenWrt 25.12
 LUCI_PKGARCH:=all
 LUCI_DEPENDS:=+luci-base +rpcd +rpcd-mod-luci
 

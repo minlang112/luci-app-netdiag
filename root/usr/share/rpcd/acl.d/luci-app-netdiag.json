@@ -1,0 +1,17 @@
+{
+	"luci-app-netdiag": {
+		"description": "Grant access to Netdiag UCI config and rpcd methods",
+		"read": {
+			"uci": [ "netdiag" ],
+			"ubus": {
+				"luci.netdiag": [ "status" ]
+			}
+		},
+		"write": {
+			"uci": [ "netdiag" ],
+			"ubus": {
+				"luci.netdiag": [ "reload" ]
+			}
+		}
+	}
+}
