@@ -5,7 +5,7 @@ OpenWrt 25.12 / LibWrt LuCI application for **ZN-M2 (IPQ60xx + QCA8075)**.
 ## UI
 
 One menu item: **Network → 交换机工具** (switch tools).
-The page has three tabs:
+The page has four tabs:
 
 1. **线缆检测 (CDT)** — pick a port (WAN / LAN1 / LAN2 / LAN3) and run 802.3ah
    Channel Diagnostics. **Only allowed on a link-down port** (power off the
@@ -51,6 +51,24 @@ The page has three tabs:
    `/usr/share/netdiag/healthd.sh`; the UI shows badges, an incremental
    sparkline, window totals and the latest log rows.
 
+   When a 1000BASE-T link resolves as **Slave** (`MSRES=0`, `MSFAIL=0`), the
+   blue “主从：Slave · MSRES” badge is a button. After confirmation it sets
+   `MII_CTRL1000` (`0x09`) to `CTL1000_ENABLE_MASTER|CTL1000_AS_MASTER`
+   (clearing `PREFER_MASTER`) and restarts autonegotiation by setting
+   `BMCR.ANENABLE|BMCR_ANRESTART` (clearing `ISOLATE`), matching Linux
+   `genphy_setup_master_slave()` + `genphy_restart_aneg()`. This causes a brief
+   disconnect.
+
+4. **节能以太网 (802.3az EEE)** — shows the per-port EEE state from
+   QCA803x/QCA8075 **MMD7 register 0x3c**: bit2 (`0x0004`) = 1000BASE-T EEE,
+   bit1 (`0x0002`) = 100BASE-TX EEE; both set means enabled (as in QSDK
+   `qca803x_phy_get_8023az`). A per-port 开启/关闭 button asks for confirmation
+   because it triggers autonegotiation and a brief disconnect. The setting is
+   stored in UCI as `netdiag.<port>.disable_eee` and re-applied at boot by
+   `/etc/init.d/netdiag` (`apply_eee`); **a missing option defaults to 1
+   (EEE off)**. EEE changes write MMD7 0x3c and restart autonegotiation via
+   `BMCR.ANENABLE|BMCR.ANRESTART`.
+
 ## Port → PHY mapping (ZN-M2 DTS)
 
 | netdev | PHY MDIO address |
@@ -66,9 +84,9 @@ All PHYs share the MDIO bus; the backend talks to them via `phytool wan/<addr>`.
 
 ```
 Makefile
-htdocs/luci-static/resources/view/netdiag/switchtools.js   single page, three tabs
+htdocs/luci-static/resources/view/netdiag/switchtools.js   single page, four tabs
 root/etc/config/netdiag                                    per-port UCI config
-root/etc/init.d/netdiag                                    boot-time hibernation apply + healthd start
+root/etc/init.d/netdiag                                    boot-time hibernation + EEE apply + healthd start
 root/usr/libexec/rpcd/luci.netdiag                         rpcd backend (+x)
 root/usr/share/luci/menu.d/luci-app-netdiag.json           one menu entry
 root/usr/share/rpcd/acl.d/luci-app-netdiag.json            ACL (uci + ubus)
@@ -85,6 +103,11 @@ root/usr/share/netdiag/healthd.sh                         memory-only 0x0a sampl
 - `hibernate_set` `{port, disable}` — write bit15 (preserve other bits), save UCI.
 - `phy_health` — return `{running, interval, log}` from the tmpfs health log
   (does not touch 0x0a itself because the low byte is read-to-clear).
+- `phy_force_master` `{port}` — force 1000BASE-T Master via MII_CTRL1000 and
+  restart autonegotiation.
+- `eee_status` — read MMD7 0x3c EEE state for all ports.
+- `eee_set` `{port, disable}` — set/clear the two EEE control bits, restart
+  autonegotiation, save `disable_eee` to UCI, return updated `eee_status`.
 
 Every `phytool` call is wrapped in `timeout 3`; the UI polls the result every
 800 ms (max 30 s) so a slow PHY test cannot block rpcd/LuCI.

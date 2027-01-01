@@ -42,6 +42,36 @@ mmd3_read() {
 	phy read "$BASE_IF/$addr/0x0e" 2>/dev/null
 }
 
+# QCA803x/QCA8075 802.3az EEE control lives in MMD7 register 0x3c.
+mmd7_read() {
+	local addr="$1" reg="$2"
+
+	phy write "$BASE_IF/$addr/0x0d" 0x0007 >/dev/null 2>&1 || return 1
+	phy write "$BASE_IF/$addr/0x0e" "$reg" >/dev/null 2>&1 || return 1
+	phy write "$BASE_IF/$addr/0x0d" 0x4007 >/dev/null 2>&1 || return 1
+	phy read "$BASE_IF/$addr/0x0e" 2>/dev/null
+}
+
+mmd7_write() {
+	local addr="$1" reg="$2" val="$3"
+
+	phy write "$BASE_IF/$addr/0x0d" 0x0007 >/dev/null 2>&1 || return 1
+	phy write "$BASE_IF/$addr/0x0e" "$reg" >/dev/null 2>&1 || return 1
+	phy write "$BASE_IF/$addr/0x0d" 0x4007 >/dev/null 2>&1 || return 1
+	phy write "$BASE_IF/$addr/0x0e" "$val" >/dev/null 2>&1 || return 1
+}
+
+# Print a PHY-returned "0x1234"/"1234" value as decimal; fail if malformed.
+hexval() {
+	local v="$1"
+	v=${v#0x}
+	v=${v#0X}
+	case "$v" in
+		''|*[!0-9a-fA-F]*) return 1 ;;
+	esac
+	echo $(( 0x$v ))
+}
+
 fail_json() {
 	json_init
 	json_add_boolean ok 0
@@ -149,6 +179,141 @@ phy_health_json() {
 	json_cleanup
 }
 
+# Per-port 802.3az EEE state. QCA803x/QCA8075: MMD7 0x3c, bit 2 = 1000BT,
+# bit 1 = 100BT; EEE is enabled when both bits are set (QSDK get_8023az).
+eee_status_json() {
+	local p addr ctrl n speed
+
+	json_init
+	json_add_boolean ok 1
+	json_add_object ports
+
+	for p in wan lan1 lan2 lan3; do
+		addr=$(port_addr "$p") || continue
+		ctrl=$(mmd7_read "$addr" 0x3c) || {
+			json_cleanup
+			fail_json "EEE read failed: $p"
+			return
+		}
+		n=$(hexval "$ctrl") || {
+			json_cleanup
+			fail_json "invalid EEE value: $p"
+			return
+		}
+		speed=$(cat "/sys/class/net/$p/speed" 2>/dev/null)
+
+		json_add_object "$p"
+		json_add_int phy "$addr"
+		json_add_string raw "$ctrl"
+		json_add_boolean eee1000 "$(( (n & 0x0004) != 0 ))"
+		json_add_boolean eee100 "$(( (n & 0x0002) != 0 ))"
+		json_add_boolean enabled "$(( (n & 0x0006) == 0x0006 ))"
+		json_add_string speed "$speed"
+		json_close_object
+	done
+
+	json_close_object
+	json_dump
+	json_cleanup
+}
+
+# disable=1 -> clear EEE 1000BT + 100BT advertisement
+# disable=0 -> set both bits
+# Mirrors QSDK qca803x_phy_set_8023az(): write MMD7 0x3c, then restart autoneg.
+eee_apply() {
+	local addr="$1" disable="$2" ctrl n new v b newb
+
+	ctrl=$(mmd7_read "$addr" 0x3c) || return 1
+	n=$(hexval "$ctrl") || return 1
+	if [ "$disable" = "1" ]; then
+		new=$(( n & 0xfff9 ))
+	else
+		new=$(( n | 0x0006 ))
+	fi
+
+	if [ "$new" -ne "$n" ]; then
+		mmd7_write "$addr" 0x3c "$new" || return 1
+	fi
+
+	v=$(mmd7_read "$addr" 0x3c) || return 1
+	v=$(hexval "$v") || return 1
+	if [ "$disable" = "1" ]; then
+		[ $(( v & 0x0006 )) -eq 0 ] || return 1
+	else
+		[ $(( v & 0x0006 )) -eq 0x0006 ] || return 1
+	fi
+
+	# QSDK qca803x_phy_restart_autoneg(): BMCR.ANENABLE|ANRESTART,
+	# clear ISOLATE (same bits as Linux genphy_restart_aneg()).
+	b=$(phy read "$BASE_IF/$addr/0x00" 2>/dev/null) || return 1
+	b=$(hexval "$b") || return 1
+	newb=$(( (b | 0x1200) & 0xfbff ))
+	phy write "$BASE_IF/$addr/0x00" "$newb" >/dev/null 2>&1 || return 1
+	return 0
+}
+
+# Force 1000BASE-T Master and restart autonegotiation.
+# Linux genphy_setup_master_slave() for MASTER_FORCE:
+#   CTL1000_ENABLE_MASTER|CTL1000_AS_MASTER, clear PREFER_MASTER.
+# genphy_restart_aneg(): BMCR.ANENABLE|ANRESTART, clear ISOLATE.
+force_master_json() {
+	local port="$1" addr speed ctl n new v b newb
+
+	addr=$(port_addr "$port") || {
+		fail_json "invalid port"
+		return
+	}
+	speed=$(cat "/sys/class/net/$port/speed" 2>/dev/null)
+	if [ "$speed" != "1000" ]; then
+		fail_json "只有已建立的 1000BASE-T 链路才能强制为 Master"
+		return
+	fi
+
+	ctl=$(phy read "$BASE_IF/$addr/0x09" 2>/dev/null) || {
+		fail_json "CTL1000 read failed"
+		return
+	}
+	n=$(hexval "$ctl") || {
+		fail_json "invalid CTL1000 value"
+		return
+	}
+	new=$(( (n | 0x1800) & 0xfbff ))
+	phy write "$BASE_IF/$addr/0x09" "$new" >/dev/null 2>&1 || {
+		fail_json "CTL1000 write failed"
+		return
+	}
+	v=$(phy read "$BASE_IF/$addr/0x09" 2>/dev/null) || {
+		fail_json "CTL1000 verify read failed"
+		return
+	}
+	v=$(hexval "$v") || {
+		fail_json "invalid CTL1000 verify value"
+		return
+	}
+	if [ $(( v & 0x1800 )) -ne 0x1800 ]; then
+		fail_json "CTL1000 master force bits did not stick"
+		return
+	fi
+
+	b=$(phy read "$BASE_IF/$addr/0x00" 2>/dev/null) || {
+		fail_json "BMCR read failed"
+		return
+	}
+	b=$(hexval "$b") || {
+		fail_json "invalid BMCR value"
+		return
+	}
+	newb=$(( (b | 0x1200) & 0xfbff ))
+	phy write "$BASE_IF/$addr/0x00" "$newb" >/dev/null 2>&1 || {
+		fail_json "BMCR restart failed"
+		return
+	}
+
+	# One fresh 0x0a sample after the link has renegotiated.
+	( sleep 4; sh /usr/share/netdiag/healthd.sh sample ) >/dev/null 2>&1 < /dev/null &
+	printf '{"ok":true,"port":"%s"}\n' "$port"
+}
+
 # Run one CDT pass and print the result JSON to stdout.
 # Called from a detached background subshell; exit code is not used.
 cable_test_json() {
@@ -239,6 +404,15 @@ case "$1" in
 		json_close_object
 		json_add_object 'phy_health'
 		json_close_object
+		json_add_object 'eee_status'
+		json_close_object
+		json_add_object 'eee_set'
+			json_add_string 'port' 'string'
+			json_add_string 'disable' 'string'
+		json_close_object
+		json_add_object 'phy_force_master'
+			json_add_string 'port' 'string'
+		json_close_object
 		json_add_object 'hibernate_set'
 			json_add_string 'port' 'string'
 			json_add_string 'disable' 'string'
@@ -305,6 +479,54 @@ case "$1" in
 				;;
 			phy_health)
 				phy_health_json
+				;;
+			eee_status)
+				eee_status_json
+				;;
+			eee_set)
+				read -r input
+				if ! json_load "$input"; then
+					fail_json "invalid arguments"
+					exit 0
+				fi
+				json_get_var port 'port'
+				json_get_var disable 'disable'
+				json_cleanup
+
+				case "$disable" in
+					1|true|yes|on) disable=1 ;;
+					0|false|no|off) disable=0 ;;
+					*) fail_json "invalid disable value"; exit 0 ;;
+				esac
+
+				addr=$(port_addr "$port") || {
+					fail_json "invalid port"
+					exit 0
+				}
+
+				if ! eee_apply "$addr" "$disable"; then
+					fail_json "EEE update failed: $port"
+					exit 0
+				fi
+
+				# Persist for boot (applied by /etc/init.d/netdiag).
+				uci -q get "netdiag.$port" >/dev/null 2>&1 || \
+					uci -q set "netdiag.$port=port" >/dev/null 2>&1
+				uci -q set "netdiag.$port.disable_eee=$disable" >/dev/null 2>&1
+				uci -q commit netdiag >/dev/null 2>&1
+
+				eee_status_json
+				;;
+			phy_force_master)
+				read -r input
+				if ! json_load "$input"; then
+					fail_json "invalid arguments"
+					exit 0
+				fi
+				json_get_var port 'port'
+				json_cleanup
+
+				force_master_json "$port"
 				;;
 			hibernate_set)
 				read -r input

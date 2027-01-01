@@ -1,11 +1,15 @@
 config port 'wan'
 	option disable_hibernate '1'
+	option disable_eee '1'
 
 config port 'lan1'
 	option disable_hibernate '0'
+	option disable_eee '1'
 
 config port 'lan2'
 	option disable_hibernate '0'
+	option disable_eee '1'
 
 config port 'lan3'
 	option disable_hibernate '0'
+	option disable_eee '1'

@@ -29,6 +29,23 @@ var callPhyHealth = rpc.declare({
 	method: 'phy_health'
 });
 
+var callEeeStatus = rpc.declare({
+	object: 'luci.netdiag',
+	method: 'eee_status'
+});
+
+var callEeeSet = rpc.declare({
+	object: 'luci.netdiag',
+	method: 'eee_set',
+	params: ['port', 'disable']
+});
+
+var callForceMaster = rpc.declare({
+	object: 'luci.netdiag',
+	method: 'phy_force_master',
+	params: ['port']
+});
+
 var PORTS = [
 	{ id: 'wan', label: 'WAN', addr: 4 },
 	{ id: 'lan1', label: 'LAN1', addr: 3 },
@@ -448,6 +465,41 @@ return view.extend({
 			}, text);
 		}
 
+		function healthMasterButton(p) {
+			var btn = E('button', {
+				'type': 'button',
+				'title': '点击重新协商，强制成为 Master · MSRES 状态',
+				'style': 'display:inline-block;padding:2px 8px;border-radius:10px;border:0;background:#0969da;' +
+					'color:#fff;font-size:12px;margin:2px 4px 2px 0;cursor:pointer;'
+			}, '主从：Slave · MSRES');
+
+			btn.addEventListener('click', function() {
+				if (btn.disabled)
+					return;
+				if (!window.confirm('是否重新协商，强制成为 Master · MSRES 状态？\n\n' +
+					'该操作会触发一次自协商，导致断连。'))
+					return;
+
+				btn.disabled = true;
+				btn.textContent = '重新协商中…';
+				callForceMaster(p.id).then(function(res) {
+					if (!res || res.ok !== true) {
+						btn.disabled = false;
+						btn.textContent = '主从：Slave · MSRES';
+						window.alert('操作失败：' + (res && res.error ? res.error : '未知错误'));
+						return;
+					}
+					window.alert('已设置 ' + p.label + ' 强制为 Master，并重启自协商。\n链路将短暂中断，状态会在下次采样后更新。');
+					window.setTimeout(refreshHealth, 4000);
+				}, function(err) {
+					btn.disabled = false;
+					btn.textContent = '主从：Slave · MSRES';
+					window.alert('操作请求失败：' + errText(err));
+				});
+			});
+			return btn;
+		}
+
 		function healthBars(samples) {
 			var vals = samples.slice(-60).map(function(s) { return s.idle == null ? 0 : s.idle; });
 			var max = 1;
@@ -544,8 +596,10 @@ return view.extend({
 					];
 					if (n & 0x8000)
 						badges.push(healthBadge('主从协商失败 · MSFAIL', '#b3261e'));
+					else if (n & 0x4000)
+						badges.push(healthBadge('主从：Master · MSRES', '#0969da'));
 					else
-						badges.push(healthBadge('主从：' + ((n & 0x4000) ? 'Master' : 'Slave') + ' · MSRES', '#0969da'));
+						badges.push(healthMasterButton(p));
 					if (n & 0x0800)
 						badges.push(healthBadge('对端 1000BASE-T 全双工能力 · 1000FULL', '#1a7f37'));
 					if (n & 0x0400)
@@ -633,11 +687,126 @@ return view.extend({
 		}, '定时记录在内存：/usr/share/netdiag/healthd.sh 每 30 秒采样一次，写入 /tmp/netdiag_phy_health.log（tmpfs；重启清空，不写闪存）。0x0a 低 8 位为读清零（Read-to-Clear），因此每次记录的是距上次采样的新增空闲误码，窗口累计为这些增量之和；carrier-down 来自 /sys/class/net/*/carrier_down_count（本次开机累计）。'));
 		healthPanel.appendChild(healthBody);
 
+		/* ---------------- 802.3az EEE tab ---------------- */
+		var eeePanel = E('div');
+		var eeeBody = E('div', { 'style': 'margin-top:10px;' },
+			E('p', { 'style': 'color:#666;' }, '正在读取节能以太网状态…'));
+		var eeeMsg = E('p', { 'style': 'min-height:1.2em;margin:6px 0;' });
+		var eeeBusy = false;
+
+		function setEeeMessage(text, isError) {
+			eeeMsg.textContent = text || '';
+			eeeMsg.style.color = isError ? '#b3261e' : '#1a7f37';
+		}
+
+		function renderEee(res) {
+			while (eeeBody.firstChild)
+				eeeBody.removeChild(eeeBody.firstChild);
+
+			if (!res || res.ok !== true) {
+				eeeBody.appendChild(E('div', { 'class': 'alert-message warning' },
+					'读取节能以太网状态失败：' + (res && res.error ? res.error : '未知错误')));
+				return;
+			}
+
+			var ports = res.ports || {};
+			var cards = E('div', {
+				'style': 'display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:12px;margin-top:12px;'
+			});
+
+			PORTS.forEach(function(p) {
+				var info = ports[p.id] || {};
+				var enabled = (info.enabled === true || info.enabled === 1 || info.enabled === '1');
+				var eee1000 = (info.eee1000 === true || info.eee1000 === 1 || info.eee1000 === '1');
+				var eee100 = (info.eee100 === true || info.eee100 === 1 || info.eee100 === '1');
+				var speed = parseInt(info.speed, 10);
+				var card = E('div', {
+					'style': 'border:1px solid #ccc;border-radius:8px;padding:10px 12px;background:' +
+						(enabled ? '#eef8f0' : '#f5f5f5') + ';'
+				});
+
+				card.appendChild(E('div', { 'style': 'font-weight:700;font-size:16px;' },
+					p.label + ' · PHY ' + p.addr));
+				card.appendChild(E('div', { 'style': 'margin-top:4px;' },
+					healthBadge(enabled ? 'EEE 已开启' : 'EEE 已关闭', enabled ? '#1a7f37' : '#666')));
+				card.appendChild(E('div', { 'style': 'font-family:monospace;margin:6px 0;' },
+					'MMD7 0x3c = ' + String(info.raw || '?')));
+				card.appendChild(E('div', { 'style': 'font-size:13px;line-height:1.7em;' }, [
+					E('div', {}, '1000BASE-T EEE：' + (eee1000 ? '开' : '关') +
+						' · 100BASE-TX EEE：' + (eee100 ? '开' : '关')),
+					E('div', {}, '链路速率：' + (speed > 0 ? speed + ' Mb/s' : '无链路'))
+				]));
+
+				var btn = E('button', {
+					'type': 'button',
+					'class': 'btn ' + (enabled ? 'cbi-button-negative' : 'cbi-button-action'),
+					'style': 'margin-top:6px;'
+				}, enabled ? '关闭 EEE' : '开启 EEE');
+
+				btn.addEventListener('click', function() {
+					if (eeeBusy)
+						return;
+					var action = enabled ? '关闭' : '开启';
+					if (!window.confirm('该操作会触发一次自协商，导致断连。\n\n确认' +
+						action + ' ' + p.label + ' 的节能以太网（802.3az EEE）吗？'))
+						return;
+
+					eeeBusy = true;
+					btn.disabled = true;
+					btn.textContent = '处理中…';
+					callEeeSet(p.id, enabled ? '1' : '0').then(function(res) {
+						eeeBusy = false;
+						if (!res || res.ok !== true) {
+							setEeeMessage('操作失败：' + (res && res.error ? res.error : '未知错误'), true);
+							renderEee(ports ? { ok: true, ports: ports } : res);
+							return;
+						}
+						renderEee(res);
+						setEeeMessage(p.label + (enabled ? ' 已关闭节能以太网（EEE）。' : ' 已开启节能以太网（EEE）。'), false);
+					}, function(err) {
+						eeeBusy = false;
+						setEeeMessage('操作请求失败：' + errText(err), true);
+						renderEee({ ok: true, ports: ports });
+					});
+				});
+
+				card.appendChild(btn);
+				cards.appendChild(card);
+			});
+
+			eeeBody.appendChild(cards);
+		}
+
+		function refreshEee() {
+			callEeeStatus().then(function(res) {
+				renderEee(res);
+			}, function(err) {
+				renderEee({ ok: false, error: errText(err) });
+			});
+		}
+
+		var eeeRefreshBtn = E('button', { 'type': 'button', 'class': 'btn' }, '刷新状态');
+		eeeRefreshBtn.addEventListener('click', function() {
+			if (!eeeBusy) {
+				setEeeMessage('正在刷新状态…', false);
+				refreshEee();
+			}
+		});
+
+		eeePanel.appendChild(E('p', { 'style': 'color:#666;' },
+			'显示 QCA8075 各端口 IEEE 802.3az 节能以太网（EEE）状态。控制寄存器为 MMD7 0x3c：bit2（0x0004）=1000BASE-T EEE，bit1（0x0002）=100BASE-TX EEE；两位都置位时 EEE 启用。'));
+		eeePanel.appendChild(E('div', { 'class': 'alert-message warning', 'style': 'margin:12px 0;' },
+			'开启或关闭 EEE 会修改 MMD7 0x3c 并触发一次自协商，导致链路短暂断连；点击按钮后需再次确认。设置会写入 /etc/config/netdiag 的 disable_eee 选项（缺省 1=关闭 EEE），开机时由 /etc/init.d/netdiag 应用。'));
+		eeePanel.appendChild(eeeBody);
+		eeePanel.appendChild(eeeMsg);
+		eeePanel.appendChild(E('p', {}, [eeeRefreshBtn]));
+
 		/* ---------------- tab bar ---------------- */
 		var tabDefs = [
 			{ id: 'cabletest', label: '线缆检测', panel: cablePanel },
 			{ id: 'hibernation', label: '端口节能休眠', panel: hiberPanel },
-			{ id: 'health', label: '物理层健康', panel: healthPanel }
+			{ id: 'health', label: '物理层健康', panel: healthPanel },
+			{ id: 'eee', label: '节能以太网', panel: eeePanel }
 		];
 		var tabButtons = {};
 		var tabBar = E('div', { 'style': 'display:flex;gap:8px;margin:12px 0;' });
@@ -660,6 +829,8 @@ return view.extend({
 				refreshHealth();
 				healthTimer = window.setInterval(refreshHealth, 5000);
 			}
+			if (id === 'eee')
+				refreshEee();
 		}
 
 		tabDefs.forEach(function(t) {
@@ -674,16 +845,17 @@ return view.extend({
 		});
 
 		var hashTab = window.location.hash.replace(/^#/, '');
-		showTab((hashTab === 'hibernation' || hashTab === 'health') ? hashTab : 'cabletest');
+		showTab((hashTab === 'hibernation' || hashTab === 'health' || hashTab === 'eee') ? hashTab : 'cabletest');
 
 		return E('div', { 'class': 'cbi-map' }, [
 			E('h2', {}, '交换机工具'),
 			E('div', { 'class': 'cbi-map-descr' },
-				'ZN-M2 / QCA8075 交换机端口工具：线缆检测（CDT）、端口 PHY 节能休眠控制与物理层健康。'),
+				'ZN-M2 / QCA8075 交换机端口工具：线缆检测（CDT）、端口 PHY 节能休眠、物理层健康与节能以太网（802.3az EEE）。'),
 			tabBar,
 			cablePanel,
 			hiberPanel,
-			healthPanel
+			healthPanel,
+			eeePanel
 		]);
 	}
 });

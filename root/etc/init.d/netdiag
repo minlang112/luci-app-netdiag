@@ -1,9 +1,53 @@
 #!/bin/sh /etc/rc.common
-# Apply per-port QCA8075 PHY hibernation settings from UCI at boot.
+# Apply per-port QCA8075 PHY hibernation and 802.3az EEE settings from UCI at boot.
 # hibernate is bit 15 (PS_HIB_EN) of debug register 0x0b, reached via
 # debug address/data registers 29/30.  START=99 so this runs after the
 # legacy S30wan-phy-hibernate-off script (if still present) and wins.
 START=99
+
+# QCA803x/QCA8075 802.3az EEE control: MMD7 0x3c bits 0x0006.
+# disable_eee=1 -> clear both bits; missing defaults to 1 (EEE off).
+# Only explicit disable_eee=0 enables EEE.
+apply_eee() {
+	local port="$1" addr="$2" disable ctrl v new b newb
+
+	disable=$(uci -q get "netdiag.$port.disable_eee")
+	[ "$disable" = "0" ] || disable=1
+
+	phytool write "wan/$addr/0x0d" 0x0007 >/dev/null 2>&1 || return 0
+	phytool write "wan/$addr/0x0e" 0x3c >/dev/null 2>&1 || return 0
+	phytool write "wan/$addr/0x0d" 0x4007 >/dev/null 2>&1 || return 0
+	ctrl=$(phytool read "wan/$addr/0x0e" 2>/dev/null) || return 0
+
+	v=${ctrl#0x}
+	v=${v#0X}
+	case "$v" in
+		''|*[!0-9a-fA-F]*) return 0 ;;
+	esac
+	ctrl="0x$v"
+
+	if [ "$disable" = "1" ]; then
+		new=$(( ctrl & 0xfff9 ))
+	else
+		new=$(( ctrl | 0x0006 ))
+	fi
+	[ "$new" = "$(( ctrl ))" ] && return 0
+
+	phytool write "wan/$addr/0x0d" 0x0007 >/dev/null 2>&1 || return 0
+	phytool write "wan/$addr/0x0e" 0x3c >/dev/null 2>&1 || return 0
+	phytool write "wan/$addr/0x0d" 0x4007 >/dev/null 2>&1 || return 0
+	phytool write "wan/$addr/0x0e" "$new" >/dev/null 2>&1 || return 0
+
+	# QSDK qca803x_phy_restart_autoneg(): BMCR.ANENABLE|ANRESTART, clear ISOLATE.
+	b=$(phytool read "wan/$addr/0x00" 2>/dev/null) || return 0
+	v=${b#0x}
+	v=${v#0X}
+	case "$v" in
+		''|*[!0-9a-fA-F]*) return 0 ;;
+	esac
+	newb=$(( (0x$v | 0x1200) & 0xfbff ))
+	phytool write "wan/$addr/0x00" "$newb" >/dev/null 2>&1
+}
 
 start() {
 	local i=0 port addr disable v new
@@ -38,6 +82,10 @@ start() {
 		[ "$new" = "$(( v ))" ] && continue
 		phytool write "wan/$addr/29" 11 >/dev/null 2>&1
 		phytool write "wan/$addr/30" "$new" >/dev/null 2>&1
+	done
+
+	for spec in wan:4 lan1:3 lan2:1 lan3:0; do
+		apply_eee "${spec%%:*}" "${spec##*:}"
 	done
 
 	# Start memory-only PHY 0x0a health sampling after boot.
