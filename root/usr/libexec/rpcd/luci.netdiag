@@ -1,25 +1,234 @@
 #!/bin/sh
 # rpcd backend for luci-app-netdiag (ubus object: luci.netdiag)
-# rpcd invokes this script as: luci.netdiag list | netdiag call <method> <json-args>
+#
+# QCA8075 MDIO layout on ZN-M2 (IPQ60xx), from ipq6000-cmiot.dtsi:
+#   lan3 -> phy 0, lan2 -> phy 1, lan1 -> phy 3, wan -> phy 4
+# All PHYs sit on the same MDIO bus; access via the "wan" netdev + phy address.
+
+. /usr/share/libubox/jshn.sh
+
+PATH=/usr/sbin:/usr/bin:/sbin:/bin:$PATH
+export PATH
+
+BASE_IF=wan
+
+port_addr() {
+	case "$1" in
+		wan) echo 4 ;;
+		lan1) echo 3 ;;
+		lan2) echo 1 ;;
+		lan3) echo 0 ;;
+		*) return 1 ;;
+	esac
+}
+
+fail_json() {
+	json_init
+	json_add_boolean ok 0
+	json_add_string error "$1"
+	json_dump
+	json_cleanup
+}
+
+# Read QCA8075 debug register 0x0b (PHY hibernation control).
+# PS_HIB_EN is bit 15 of that register.
+hibernate_read() {
+	local addr="$1" v
+
+	phytool write "$BASE_IF/$addr/29" 11 >/dev/null 2>&1 || return 1
+	v=$(phytool read "$BASE_IF/$addr/30" 2>/dev/null) || return 1
+
+	v=${v#0x}
+	v=${v#0X}
+	case "$v" in
+		''|*[!0-9a-fA-F]*) return 1 ;;
+	esac
+	echo "0x$v"
+}
+
+# disable=1 -> clear PS_HIB_EN (hibernation off)
+# disable=0 -> set   PS_HIB_EN (hibernation on)
+# Other bits of the debug register are preserved.
+hibernate_write() {
+	local addr="$1" disable="$2" v new
+
+	v=$(hibernate_read "$addr") || return 1
+	if [ "$disable" = "1" ]; then
+		new=$(( v & 0x7fff ))
+	else
+		new=$(( v | 0x8000 ))
+	fi
+
+	phytool write "$BASE_IF/$addr/29" 11 >/dev/null 2>&1 || return 1
+	phytool write "$BASE_IF/$addr/30" "$new" >/dev/null 2>&1 || return 1
+
+	# Verify the bit actually changed.
+	v=$(hibernate_read "$addr") || return 1
+	if [ "$disable" = "1" ]; then
+		[ $(( v & 0x8000 )) -eq 0 ] || return 1
+	else
+		[ $(( v & 0x8000 )) -ne 0 ] || return 1
+	fi
+	return 0
+}
+
+hibernate_status_json() {
+	local p addr v
+
+	json_init
+	json_add_boolean ok 1
+	json_add_object ports
+
+	for p in wan lan1 lan2 lan3; do
+		addr=$(port_addr "$p") || continue
+		v=$(hibernate_read "$addr") || {
+			json_cleanup
+			fail_json "PHY read failed: $p"
+			return
+		}
+
+		json_add_object "$p"
+		json_add_int phy "$addr"
+		json_add_string raw "$v"
+		if [ $(( v & 0x8000 )) -ne 0 ]; then
+			json_add_boolean hibernate 1
+		else
+			json_add_boolean hibernate 0
+		fi
+		json_close_object
+	done
+
+	json_close_object
+	json_dump
+	json_cleanup
+}
+
+cable_test_json() {
+	local port="$1" addr status la lb lc ld speed down
+	local spec reg val
+
+	json_init
+	json_add_boolean ok 0
+
+	addr=$(port_addr "$port") || {
+		json_cleanup
+		fail_json "invalid port"
+		return
+	}
+
+	# 802.3ah Channel Diagnostics (CDT) thresholds for QCA8075, same
+	# sequence used by the kernel qcom-phy-lib.c driver.
+	for spec in '32884 0xc040' '32886 0xc040' '32887 0xa060' \
+		'32888 0xc050' '32890 0xc060' '32894 0xb060'; do
+		reg=${spec%% *}
+		val=${spec##* }
+		phytool write "$BASE_IF/$addr:3/$reg" "$val" >/dev/null 2>&1 || {
+			json_cleanup
+			fail_json "CDT threshold write failed"
+			return
+		}
+	done
+
+	# C22 register 0x16 (22): enable CDT, length unit
+	phytool write "$BASE_IF/$addr/16" 33792 >/dev/null 2>&1 || {
+		json_cleanup
+		fail_json "CDT start failed"
+		return
+	}
+
+	sleep 1
+
+	status=$(phytool read "$BASE_IF/$addr:3/32868" 2>/dev/null) || {
+		json_cleanup
+		fail_json "CDT status read failed"
+		return
+	}
+	la=$(phytool read "$BASE_IF/$addr:3/32869" 2>/dev/null)
+	lb=$(phytool read "$BASE_IF/$addr:3/32870" 2>/dev/null)
+	lc=$(phytool read "$BASE_IF/$addr:3/32871" 2>/dev/null)
+	ld=$(phytool read "$BASE_IF/$addr:3/32872" 2>/dev/null)
+	speed=$(cat "/sys/class/net/$port/speed" 2>/dev/null)
+	down=$(cat "/sys/class/net/$port/carrier_down_count" 2>/dev/null)
+
+	json_cleanup
+	json_init
+	json_add_boolean ok 1
+	json_add_string port "$port"
+	json_add_int phy "$addr"
+	json_add_string status "$status"
+	json_add_string lenA "$la"
+	json_add_string lenB "$lb"
+	json_add_string lenC "$lc"
+	json_add_string lenD "$ld"
+	json_add_string speed "$speed"
+	json_add_string carrier_down "$down"
+	json_dump
+	json_cleanup
+}
 
 case "$1" in
 	list)
-		cat <<'EOF'
-{
-	"status": {},
-	"reload": {}
-}
-EOF
+		json_init
+		json_add_object 'cable_test'
+			json_add_string 'port' 'string'
+		json_close_object
+		json_add_object 'hibernate_status'
+		json_close_object
+		json_add_object 'hibernate_set'
+			json_add_string 'port' 'string'
+			json_add_string 'disable' 'string'
+		json_close_object
+		json_dump
+		json_cleanup
 		;;
 	call)
 		case "$2" in
-			status)
-				enabled="$(uci -q get netdiag.main.enabled)"
-				[ -n "$enabled" ] || enabled=0
-				printf '{"enabled":%s}\n' "$enabled"
+			cable_test)
+				read -r input
+				if ! json_load "$input"; then
+					fail_json "invalid arguments"
+					exit 0
+				fi
+				json_get_var port 'port'
+				json_cleanup
+				cable_test_json "$port"
 				;;
-			reload)
-				printf '{"ok":true}\n'
+			hibernate_status)
+				hibernate_status_json
+				;;
+			hibernate_set)
+				read -r input
+				if ! json_load "$input"; then
+					fail_json "invalid arguments"
+					exit 0
+				fi
+				json_get_var port 'port'
+				json_get_var disable 'disable'
+				json_cleanup
+
+				case "$disable" in
+					1|true|yes|on) disable=1 ;;
+					0|false|no|off) disable=0 ;;
+					*) fail_json "invalid disable value"; exit 0 ;;
+				esac
+
+				addr=$(port_addr "$port") || {
+					fail_json "invalid port"
+					exit 0
+				}
+
+				if ! hibernate_write "$addr" "$disable"; then
+					fail_json "PHY write failed: $port"
+					exit 0
+				fi
+
+				# Persist for boot (applied by /etc/init.d/netdiag).
+				uci -q get "netdiag.$port" >/dev/null 2>&1 || \
+					uci -q set "netdiag.$port=port" >/dev/null 2>&1
+				uci -q set "netdiag.$port.disable_hibernate=$disable" >/dev/null 2>&1
+				uci -q commit netdiag >/dev/null 2>&1
+
+				hibernate_status_json
 				;;
 		esac
 		;;

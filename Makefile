@@ -10,14 +10,14 @@
 include $(TOPDIR)/rules.mk
 
 PKG_NAME:=luci-app-netdiag
-PKG_VERSION:=0.1.0
+PKG_VERSION:=0.2.0
 PKG_RELEASE:=1
 PKG_LICENSE:=Apache-2.0
 
 LUCI_TITLE:=LuCI support for Netdiag
-LUCI_DESCRIPTION:=Netdiag LuCI application template for OpenWrt 25.12
+LUCI_DESCRIPTION:=Switch cable test and per-port PHY hibernation control for ZN-M2 (QCA8075)
 LUCI_PKGARCH:=all
-LUCI_DEPENDS:=+luci-base +rpcd +rpcd-mod-luci
+LUCI_DEPENDS:=+luci-base +rpcd +rpcd-mod-luci +phytool
 
 include $(TOPDIR)/feeds/luci/luci.mk
 

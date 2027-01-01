@@ -1,48 +1,74 @@
-# luci-app-netdiag — OpenWrt 25.12 / LibWrt LuCI 开发模板
+# luci-app-netdiag
 
-Minimal, working LuCI application skeleton (JS view + rpcd + ACL + UCI).
-Use it as a starting point for new LuCI apps.
+OpenWrt 25.12 / LibWrt LuCI application for **ZN-M2 (IPQ60xx + QCA8075)**.
 
-GitHub repo: <https://github.com/minlang112/luci-app-netdiag>
+## Features
+
+1. **Switch cable test (CDT)** — Network → Cable Test
+   - Select a port (WAN / LAN1 / LAN2 / LAN3), run 802.3ah Channel Diagnostics.
+   - Shows a colour-coded card for each of the four cable pairs: OK / open /
+     short / crosstalk, plus fault distance (counter × 0.824 m).
+   - ⚠ CDT retrains the selected port's PHY: the link blinks for a few seconds.
+     Single shot only; do not loop it on a marginal cable.
+
+2. **Per-port PHY hibernation control** — Network → Port Hibernation
+   - Shows each port's current `PS_HIB_EN` state (QCA8075 debug register 0x0b
+     bit 15, accessed through debug addr/data registers 29/30).
+   - Individually turn hibernation off / restore it. Settings are written to
+     `/etc/config/netdiag` and re-applied at boot by `/etc/init.d/netdiag`.
+   - Turning hibernation off prevents PHY wake-up retraining on a marginal
+     cable; the cost is slightly higher idle power.
+
+## Port → PHY mapping (ZN-M2 DTS)
+
+| netdev | PHY MDIO address |
+|--------|------------------|
+| lan3   | 0 |
+| lan2   | 1 |
+| lan1   | 3 |
+| wan    | 4 |
+
+All PHYs share the MDIO bus; the backend talks to them via `phytool wan/<addr>`.
 
 ## Layout
 
 ```
 Makefile
-htdocs/luci-static/resources/view/netdiag/main.js   JS view (form + rpc)
-root/etc/config/netdiag                              default UCI config
-root/etc/uci-defaults/99_netdiag                     optional one-time setup
-root/usr/libexec/rpcd/luci.netdiag                        rpcd backend (must be +x)
-root/usr/share/luci/menu.d/luci-app-netdiag.json     menu registration
-root/usr/share/rpcd/acl.d/luci-app-netdiag.json      ACL for uci + ubus methods
+htdocs/luci-static/resources/view/netdiag/cabletest.js    cable test view
+htdocs/luci-static/resources/view/netdiag/hibernation.js  hibernation view
+root/etc/config/netdiag                                    per-port UCI config
+root/etc/init.d/netdiag                                    boot-time hibernation apply
+root/usr/libexec/rpcd/luci.netdiag                         rpcd backend (+x)
+root/usr/share/luci/menu.d/luci-app-netdiag.json           menu entries
+root/usr/share/rpcd/acl.d/luci-app-netdiag.json            ACL (uci + ubus)
 ```
+
+### rpcd methods (`luci.netdiag`)
+
+- `cable_test` `{port}` — run CDT, returns status/length registers and link info
+- `hibernate_status` — read 0x0b for all ports
+- `hibernate_set` `{port, disable}` — write bit15 (preserve other bits), save UCI
 
 ## Why it gets discovered (important)
 
-`include/scan.mk` builds the package list by grepping **Makefile text** for
-`call BuildPackage` (it does not expand includes). Packages that only
-`include .../luci.mk` without that literal text are silently skipped by the
-scan. Therefore the Makefile ends with the standard marker comment:
+`include/scan.mk` greps **Makefile text** for `call BuildPackage` (it does not
+expand includes). The Makefile therefore ends with the standard marker comment:
 
 ```
 # call BuildPackage - OpenWrt buildroot signature
 ```
 
-`luci.mk` itself registers the package (`$(eval $(call BuildPackage,...))` at
-its end), so no extra `$(eval $(call BuildPackage,...))` line is needed.
+`luci.mk` itself registers the package, so no extra eval line is needed.
 
-## Install / test in the build tree
+## Build / install
 
 ```sh
 cd /home/minlang/test/libwrt
-cp -r /path/to/luci-app-netdiag package/luci-app-netdiag
+git clone https://github.com/minlang112/luci-app-netdiag.git package/luci-app-netdiag
 make menuconfig          # LuCI -> Applications -> luci-app-netdiag
 make package/luci-app-netdiag/compile V=s
 ```
 
-After flashing/installing: menu entry is under **Services -> Netdiag**.
-
-## Rename to your app
-
-Replace `netdiag` -> `yourapp` and `luci-app-netdiag` -> `luci-app-yourapp` across
-file contents and file/directory names. Keep the `# call BuildPackage` line.
+Depends on `phytool` in the image (plus `luci-base`, `rpcd`, `rpcd-mod-luci`).
+After flashing: menu entries are under **Network → Cable Test** and
+**Network → Port Hibernation**.

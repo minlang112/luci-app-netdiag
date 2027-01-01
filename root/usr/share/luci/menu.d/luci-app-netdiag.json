@@ -1,10 +1,22 @@
 {
-	"admin/services/netdiag": {
-		"title": "Netdiag",
-		"order": 90,
+	"admin/network/netdiag": {
+		"title": "Cable Test",
+		"order": 60,
 		"action": {
 			"type": "view",
-			"path": "netdiag/main"
+			"path": "netdiag/cabletest"
+		},
+		"depends": {
+			"acl": [ "luci-app-netdiag" ],
+			"uci": { "netdiag": true }
+		}
+	},
+	"admin/network/netdiag/hibernation": {
+		"title": "Port Hibernation",
+		"order": 61,
+		"action": {
+			"type": "view",
+			"path": "netdiag/hibernation"
 		},
 		"depends": {
 			"acl": [ "luci-app-netdiag" ],

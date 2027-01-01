@@ -1,0 +1,42 @@
+#!/bin/sh /etc/rc.common
+# Apply per-port QCA8075 PHY hibernation settings from UCI at boot.
+# hibernate is bit 15 (PS_HIB_EN) of debug register 0x0b, reached via
+# debug address/data registers 29/30.  START=99 so this runs after the
+# legacy S30wan-phy-hibernate-off script (if still present) and wins.
+START=99
+
+start() {
+	local i=0 port addr disable v new
+	while [ ! -e /sys/class/net/wan ] && [ $i -lt 30 ]; do
+		sleep 1
+		i=$((i+1))
+	done
+	[ -e /sys/class/net/wan ] || return 0
+	sleep 2
+
+	for spec in wan:4 lan1:3 lan2:1 lan3:0; do
+		port=${spec%%:*}
+		addr=${spec##*:}
+		disable=$(uci -q get "netdiag.$port.disable_hibernate")
+		[ "$disable" = "1" ] || [ "$disable" = "0" ] || continue
+
+		phytool write "wan/$addr/29" 11 >/dev/null 2>&1 || continue
+		v=$(phytool read "wan/$addr/30" 2>/dev/null) || continue
+		v=${v#0x}
+		v=${v#0X}
+		case "$v" in
+			''|*[!0-9a-fA-F]*) continue ;;
+		esac
+		v="0x$v"
+
+		if [ "$disable" = "1" ]; then
+			new=$(( v & 0x7fff ))
+		else
+			new=$(( v | 0x8000 ))
+		fi
+
+		[ "$new" = "$(( v ))" ] && continue
+		phytool write "wan/$addr/29" 11 >/dev/null 2>&1
+		phytool write "wan/$addr/30" "$new" >/dev/null 2>&1
+	done
+}
