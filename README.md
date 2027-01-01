@@ -2,22 +2,22 @@
 
 OpenWrt 25.12 / LibWrt LuCI application for **ZN-M2 (IPQ60xx + QCA8075)**.
 
-## Features
+## UI
 
-1. **Switch cable test (CDT)** — Network → Cable Test
-   - Select a port (WAN / LAN1 / LAN2 / LAN3), run 802.3ah Channel Diagnostics.
-   - Shows a colour-coded card for each of the four cable pairs: OK / open /
-     short / crosstalk, plus fault distance (counter × 0.824 m).
-   - ⚠ CDT retrains the selected port's PHY: the link blinks for a few seconds.
-     Single shot only; do not loop it on a marginal cable.
+One menu item: **Network → 交换机工具** (switch tools).
+The page has two tabs:
 
-2. **Per-port PHY hibernation control** — Network → Port Hibernation
-   - Shows each port's current `PS_HIB_EN` state (QCA8075 debug register 0x0b
-     bit 15, accessed through debug addr/data registers 29/30).
-   - Individually turn hibernation off / restore it. Settings are written to
-     `/etc/config/netdiag` and re-applied at boot by `/etc/init.d/netdiag`.
-   - Turning hibernation off prevents PHY wake-up retraining on a marginal
-     cable; the cost is slightly higher idle power.
+1. **线缆检测 (CDT)** — pick a port (WAN / LAN1 / LAN2 / LAN3) and run 802.3ah
+   Channel Diagnostics. Shows a colour-coded card for each of the four cable
+   pairs: OK / open / short / crosstalk, plus fault distance (counter × 0.824 m).
+   ⚠ CDT retrains the selected port's PHY: the link may blink for a few seconds.
+   Single shot only; do not loop it on a marginal cable.
+
+2. **端口节能休眠** — pick a port, tick/un-tick "关闭该端口的节能休眠", click 确定.
+   Shows each port's current `PS_HIB_EN` state (QCA8075 debug register 0x0b
+   bit 15, accessed through debug addr/data registers 29/30). Settings are
+   written to `/etc/config/netdiag` and re-applied at boot by
+   `/etc/init.d/netdiag`.
 
 ## Port → PHY mapping (ZN-M2 DTS)
 
@@ -34,20 +34,30 @@ All PHYs share the MDIO bus; the backend talks to them via `phytool wan/<addr>`.
 
 ```
 Makefile
-htdocs/luci-static/resources/view/netdiag/cabletest.js    cable test view
-htdocs/luci-static/resources/view/netdiag/hibernation.js  hibernation view
+htdocs/luci-static/resources/view/netdiag/switchtools.js   single page, two tabs
 root/etc/config/netdiag                                    per-port UCI config
 root/etc/init.d/netdiag                                    boot-time hibernation apply
 root/usr/libexec/rpcd/luci.netdiag                         rpcd backend (+x)
-root/usr/share/luci/menu.d/luci-app-netdiag.json           menu entries
+root/usr/share/luci/menu.d/luci-app-netdiag.json           one menu entry
 root/usr/share/rpcd/acl.d/luci-app-netdiag.json            ACL (uci + ubus)
 ```
 
 ### rpcd methods (`luci.netdiag`)
 
-- `cable_test` `{port}` — run CDT, returns status/length registers and link info
-- `hibernate_status` — read 0x0b for all ports
-- `hibernate_set` `{port, disable}` — write bit15 (preserve other bits), save UCI
+- `cable_test` `{port}` — starts a **detached** CDT job, returns immediately
+  with `{state:"running"}`; a lock file prevents concurrent runs.
+- `cable_test_result` — returns the current result JSON
+  (`state:"running"` / done / error).
+- `hibernate_status` — read 0x0b for all ports.
+- `hibernate_set` `{port, disable}` — write bit15 (preserve other bits), save UCI.
+
+Every `phytool` call is wrapped in `timeout 3`; the UI polls the result every
+800 ms (max 30 s) so a slow PHY test cannot block rpcd/LuCI.
+
+### Note on `rpc.declare` expect
+
+LuCI's `rpc.declare({expect:{...}})` is a **field extractor**, not a default
+object. For methods returning the whole object, omit `expect` (or pass `{}`).
 
 ## Why it gets discovered (important)
 
@@ -70,5 +80,4 @@ make package/luci-app-netdiag/compile V=s
 ```
 
 Depends on `phytool` in the image (plus `luci-base`, `rpcd`, `rpcd-mod-luci`).
-After flashing: menu entries are under **Network → Cable Test** and
-**Network → Port Hibernation**.
+After flashing: menu is under **Network → 交换机工具**.

@@ -11,6 +11,13 @@ PATH=/usr/sbin:/usr/bin:/sbin:/bin:$PATH
 export PATH
 
 BASE_IF=wan
+CDT_RESULT=/tmp/netdiag_cdt_result.json
+CDT_LOCK=/tmp/netdiag_cdt.lock
+
+# Every MDIO access is bounded: a wedged PHY must never block rpcd.
+phy() {
+	timeout 3 phytool "$@"
+}
 
 port_addr() {
 	case "$1" in
@@ -35,8 +42,8 @@ fail_json() {
 hibernate_read() {
 	local addr="$1" v
 
-	phytool write "$BASE_IF/$addr/29" 11 >/dev/null 2>&1 || return 1
-	v=$(phytool read "$BASE_IF/$addr/30" 2>/dev/null) || return 1
+	phy write "$BASE_IF/$addr/29" 11 >/dev/null 2>&1 || return 1
+	v=$(phy read "$BASE_IF/$addr/30" 2>/dev/null) || return 1
 
 	v=${v#0x}
 	v=${v#0X}
@@ -59,8 +66,8 @@ hibernate_write() {
 		new=$(( v | 0x8000 ))
 	fi
 
-	phytool write "$BASE_IF/$addr/29" 11 >/dev/null 2>&1 || return 1
-	phytool write "$BASE_IF/$addr/30" "$new" >/dev/null 2>&1 || return 1
+	phy write "$BASE_IF/$addr/29" 11 >/dev/null 2>&1 || return 1
+	phy write "$BASE_IF/$addr/30" "$new" >/dev/null 2>&1 || return 1
 
 	# Verify the bit actually changed.
 	v=$(hibernate_read "$addr") || return 1
@@ -103,15 +110,13 @@ hibernate_status_json() {
 	json_cleanup
 }
 
+# Run one CDT pass and print the result JSON to stdout.
+# Called from a detached background subshell; exit code is not used.
 cable_test_json() {
 	local port="$1" addr status la lb lc ld speed down
 	local spec reg val
 
-	json_init
-	json_add_boolean ok 0
-
 	addr=$(port_addr "$port") || {
-		json_cleanup
 		fail_json "invalid port"
 		return
 	}
@@ -122,37 +127,34 @@ cable_test_json() {
 		'32888 0xc050' '32890 0xc060' '32894 0xb060'; do
 		reg=${spec%% *}
 		val=${spec##* }
-		phytool write "$BASE_IF/$addr:3/$reg" "$val" >/dev/null 2>&1 || {
-			json_cleanup
+		phy write "$BASE_IF/$addr:3/$reg" "$val" >/dev/null 2>&1 || {
 			fail_json "CDT threshold write failed"
 			return
 		}
 	done
 
 	# C22 register 0x16 (22): enable CDT, length unit
-	phytool write "$BASE_IF/$addr/16" 33792 >/dev/null 2>&1 || {
-		json_cleanup
+	phy write "$BASE_IF/$addr/16" 33792 >/dev/null 2>&1 || {
 		fail_json "CDT start failed"
 		return
 	}
 
 	sleep 1
 
-	status=$(phytool read "$BASE_IF/$addr:3/32868" 2>/dev/null) || {
-		json_cleanup
+	status=$(phy read "$BASE_IF/$addr:3/32868" 2>/dev/null) || {
 		fail_json "CDT status read failed"
 		return
 	}
-	la=$(phytool read "$BASE_IF/$addr:3/32869" 2>/dev/null)
-	lb=$(phytool read "$BASE_IF/$addr:3/32870" 2>/dev/null)
-	lc=$(phytool read "$BASE_IF/$addr:3/32871" 2>/dev/null)
-	ld=$(phytool read "$BASE_IF/$addr:3/32872" 2>/dev/null)
+	la=$(phy read "$BASE_IF/$addr:3/32869" 2>/dev/null)
+	lb=$(phy read "$BASE_IF/$addr:3/32870" 2>/dev/null)
+	lc=$(phy read "$BASE_IF/$addr:3/32871" 2>/dev/null)
+	ld=$(phy read "$BASE_IF/$addr:3/32872" 2>/dev/null)
 	speed=$(cat "/sys/class/net/$port/speed" 2>/dev/null)
 	down=$(cat "/sys/class/net/$port/carrier_down_count" 2>/dev/null)
 
-	json_cleanup
 	json_init
 	json_add_boolean ok 1
+	json_add_string state done
 	json_add_string port "$port"
 	json_add_int phy "$addr"
 	json_add_string status "$status"
@@ -171,6 +173,8 @@ case "$1" in
 		json_init
 		json_add_object 'cable_test'
 			json_add_string 'port' 'string'
+		json_close_object
+		json_add_object 'cable_test_result'
 		json_close_object
 		json_add_object 'hibernate_status'
 		json_close_object
@@ -191,7 +195,42 @@ case "$1" in
 				fi
 				json_get_var port 'port'
 				json_cleanup
-				cable_test_json "$port"
+
+				port_addr "$port" >/dev/null || {
+					fail_json "invalid port"
+					exit 0
+				}
+
+				if ! mkdir "$CDT_LOCK" 2>/dev/null; then
+					fail_json "CDT already running"
+					exit 0
+				fi
+
+				# Publish "running" state before returning to the caller.
+				json_init
+				json_add_boolean ok 1
+				json_add_string state running
+				json_add_string port "$port"
+				json_dump > "$CDT_RESULT.tmp"
+				json_cleanup
+				mv "$CDT_RESULT.tmp" "$CDT_RESULT"
+
+				# Detached worker: must not inherit rpcd's stdout pipe.
+				(
+					trap 'rmdir "$CDT_LOCK" 2>/dev/null' EXIT
+					cable_test_json "$port" > "$CDT_RESULT.tmp" 2>/dev/null
+					mv "$CDT_RESULT.tmp" "$CDT_RESULT"
+				) >/dev/null 2>&1 < /dev/null &
+
+				printf '{"ok":true,"state":"running","port":"%s"}\n' "$port"
+				;;
+			cable_test_result)
+				if [ -f "$CDT_RESULT" ]; then
+					cat "$CDT_RESULT"
+					echo
+				else
+					printf '{"ok":true,"state":"idle"}\n'
+				fi
 				;;
 			hibernate_status)
 				hibernate_status_json

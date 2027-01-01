@@ -4,13 +4,13 @@
 		"read": {
 			"uci": [ "netdiag" ],
 			"ubus": {
-				"luci.netdiag": [ "cable_test", "hibernate_status", "hibernate_set" ]
+				"luci.netdiag": [ "cable_test", "cable_test_result", "hibernate_status", "hibernate_set" ]
 			}
 		},
 		"write": {
 			"uci": [ "netdiag" ],
 			"ubus": {
-				"luci.netdiag": [ "cable_test", "hibernate_status", "hibernate_set" ]
+				"luci.netdiag": [ "cable_test", "cable_test_result", "hibernate_status", "hibernate_set" ]
 			}
 		}
 	}
