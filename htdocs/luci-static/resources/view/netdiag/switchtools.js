@@ -57,7 +57,7 @@ function pairState(code) {
 	if (code === 1)
 		return { text: '正常', color: '#1a7f37', bg: '#f2fbf4', border: '#1a7f37' };
 	if (code === 0)
-		return { text: '测试失败', color: '#b3261e', bg: '#fff5f5', border: '#b3261e' };
+		return { text: '无效（Invalid）', color: '#b3261e', bg: '#fff5f5', border: '#b3261e' };
 	if (code === 2)
 		return { text: '开路', color: '#b3261e', bg: '#fff5f5', border: '#b3261e' };
 	if (code === 3)
@@ -181,11 +181,11 @@ return view.extend({
 				grid,
 				E('p', { 'style': 'color:#666;font-size:12px;margin-top:8px;' },
 					'原始状态：' + String(res.status) +
-					' · 状态码：1=正常，0=测试失败，2=开路，3=短路，4+=串扰；故障距离 = 计数 × 0.824 米。')
+					' · 状态码：1=正常，0=无效(Invalid)，2=开路，3=短路，4+=串扰；故障距离 = 计数 × 0.824 米。')
 			];
 			if (allFail)
 				nodes.push(E('div', { 'class': 'alert-message warning', 'style': 'margin-top:8px;' },
-					'四对线均为测试失败（0）：可能该端口没有链路伙伴或网线未接通，请确认后重试。'));
+					'四对线均为无效（0）：可能端口仍处于链路状态、没有链路伙伴或网线未接通；请先在无链路状态下重试。'));
 
 			cableResultEl.appendChild(E('div', { 'class': 'cbi-section', 'style': 'margin-top:8px;' }, nodes));
 		}
@@ -245,9 +245,9 @@ return view.extend({
 		});
 
 		cablePanel.appendChild(E('p', { 'style': 'color:#666;' },
-			'通过 802.3ah CDT 对 QCA8075 交换机端口的网线逐对检测（开路 / 短路 / 串扰与故障距离）。单次检测，约 1–3 秒。'));
+			'通过 802.3ah CDT 对 QCA8075 交换机端口的网线逐对检测（开路 / 短路 / 串扰与故障距离）。仅允许对无链路（link down）的端口测试；在线端口会被拒绝。'));
 		cablePanel.appendChild(E('div', { 'class': 'alert-message warning', 'style': 'margin:12px 0;' },
-			'警告：CDT 会强制所选端口的 PHY 重新协商，链路会闪断数秒。请避开正在承载关键业务的链路；检测为单次触发，请勿循环批量测试（对边际线缆反复 CDT 可能使链路需要重启才能恢复）。'));
+			'警告：CDT 只应在无链路（link down）的端口上运行。请先拔掉网线或断开对端设备；在线端口会被拒绝。CDT 会强制 PHY 重新协商，链路可能闪断数秒；单次测试，切勿循环批量执行。'));
 		cablePanel.appendChild(E('div', { 'class': 'cbi-section' }, [
 			E('div', { 'class': 'cbi-value' }, [
 				E('label', { 'class': 'cbi-value-title' }, '端口'),

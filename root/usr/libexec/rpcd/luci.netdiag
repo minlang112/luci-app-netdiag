@@ -29,6 +29,17 @@ port_addr() {
 	esac
 }
 
+# Read an MMD3 register through the standard C22 indirect access
+# (0x0d = MMD control, 0x0e = MMD data/address).
+mmd3_read() {
+	local addr="$1" reg="$2"
+
+	phy write "$BASE_IF/$addr/0x0d" 0x0003 >/dev/null 2>&1 || return 1
+	phy write "$BASE_IF/$addr/0x0e" "$reg" >/dev/null 2>&1 || return 1
+	phy write "$BASE_IF/$addr/0x0d" 0x4003 >/dev/null 2>&1 || return 1
+	phy read "$BASE_IF/$addr/0x0e" 2>/dev/null
+}
+
 fail_json() {
 	json_init
 	json_add_boolean ok 0
@@ -114,41 +125,61 @@ hibernate_status_json() {
 # Called from a detached background subshell; exit code is not used.
 cable_test_json() {
 	local port="$1" addr status la lb lc ld speed down
-	local spec reg val
+	local carrier i v
 
 	addr=$(port_addr "$port") || {
 		fail_json "invalid port"
 		return
 	}
 
-	# 802.3ah Channel Diagnostics (CDT) thresholds for QCA8075, same
-	# sequence used by the kernel qcom-phy-lib.c driver.
-	for spec in '32884 0xc040' '32886 0xc040' '32887 0xa060' \
-		'32888 0xc050' '32890 0xc060' '32894 0xb060'; do
-		reg=${spec%% *}
-		val=${spec##* }
-		phy write "$BASE_IF/$addr:3/$reg" "$val" >/dev/null 2>&1 || {
-			fail_json "CDT threshold write failed"
-			return
-		}
-	done
+	# Per QCA8075 guidance, CDT must be run on a port without an
+	# established link (disconnect the peer / cable first). Running it on
+	# a live link may give invalid results and wedge the port.
+	carrier=$(cat "/sys/class/net/$port/carrier" 2>/dev/null)
+	if [ "$carrier" != "0" ]; then
+		fail_json "端口当前有链路（link up）。CDT 需要在无链路状态运行，请先拔掉网线或断开对端后再试。"
+		return
+	}
 
-	# C22 register 0x16 (22): enable CDT, length unit
-	phy write "$BASE_IF/$addr/16" 33792 >/dev/null 2>&1 || {
+	# Start 802.3ah CDT: C22 0x16 = BIT15 (enable/test) | BIT10 (length unit).
+	# This is the sequence used by the Linux qca807x/qca808x PHY driver.
+	# No qca808x-only threshold registers are written here.
+	phy write "$BASE_IF/$addr/0x16" 0x8400 >/dev/null 2>&1 || {
 		fail_json "CDT start failed"
 		return
 	}
 
-	sleep 1
+	# The hardware clears BIT15 when the test has finished. Do not assume
+	# a fixed delay; poll the control register (bounded).
+	i=0
+	while [ "$i" -lt 6 ]; do
+		v=$(phy read "$BASE_IF/$addr/0x16" 2>/dev/null) || {
+			fail_json "CDT completion poll failed"
+			return
+		}
+		v=${v#0x}
+		v=${v#0X}
+		case "$v" in
+			''|*[!0-9a-fA-F]*) fail_json "invalid CDT control value"; return ;;
+		esac
+		v="0x$v"
+		[ $(( v & 0x8000 )) -eq 0 ] && break
+		sleep 1
+		i=$((i+1))
+	done
+	if [ $(( v & 0x8000 )) -ne 0 ]; then
+		fail_json "CDT timeout: PHY still busy"
+		return
+	fi
 
-	status=$(phy read "$BASE_IF/$addr:3/32868" 2>/dev/null) || {
+	status=$(mmd3_read "$addr" 0x8064) || {
 		fail_json "CDT status read failed"
 		return
 	}
-	la=$(phy read "$BASE_IF/$addr:3/32869" 2>/dev/null)
-	lb=$(phy read "$BASE_IF/$addr:3/32870" 2>/dev/null)
-	lc=$(phy read "$BASE_IF/$addr:3/32871" 2>/dev/null)
-	ld=$(phy read "$BASE_IF/$addr:3/32872" 2>/dev/null)
+	la=$(mmd3_read "$addr" 0x8065)
+	lb=$(mmd3_read "$addr" 0x8066)
+	lc=$(mmd3_read "$addr" 0x8067)
+	ld=$(mmd3_read "$addr" 0x8068)
 	speed=$(cat "/sys/class/net/$port/speed" 2>/dev/null)
 	down=$(cat "/sys/class/net/$port/carrier_down_count" 2>/dev/null)
 
@@ -196,10 +227,17 @@ case "$1" in
 				json_get_var port 'port'
 				json_cleanup
 
-				port_addr "$port" >/dev/null || {
+				addr=$(port_addr "$port") || {
 					fail_json "invalid port"
 					exit 0
 				}
+
+				# Refuse to start on a live link; see cable_test_json().
+				carrier=$(cat "/sys/class/net/$port/carrier" 2>/dev/null)
+				if [ "$carrier" != "0" ]; then
+					fail_json "端口当前有链路（link up）。CDT 需要在无链路状态运行，请先拔掉网线或断开对端后再试。"
+					exit 0
+				fi
 
 				if ! mkdir "$CDT_LOCK" 2>/dev/null; then
 					fail_json "CDT already running"

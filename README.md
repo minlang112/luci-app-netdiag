@@ -8,10 +8,19 @@ One menu item: **Network → 交换机工具** (switch tools).
 The page has two tabs:
 
 1. **线缆检测 (CDT)** — pick a port (WAN / LAN1 / LAN2 / LAN3) and run 802.3ah
-   Channel Diagnostics. Shows a colour-coded card for each of the four cable
-   pairs: OK / open / short / crosstalk, plus fault distance (counter × 0.824 m).
-   ⚠ CDT retrains the selected port's PHY: the link may blink for a few seconds.
-   Single shot only; do not loop it on a marginal cable.
+   Channel Diagnostics. **Only allowed on a link-down port** (unplug the cable
+   or disconnect the peer first); a port with carrier=1 is refused. The test
+   is run as a detached job (start + poll) and shows a colour-coded card for
+   each of the four cable pairs: OK / invalid / open / short / crosstalk, plus
+   fault distance (counter × 0.824 m). Single shot only.
+
+   CDT procedure (per QCA8075 guidance + Linux qca807x driver):
+   - do **not** write the qca808x-only MMD3 threshold registers;
+   - write C22 0x16 = `0x8400` (BIT15 start | BIT10 length unit). Bit13 is
+     `INTER_CHECK_DIS` in the Linux qcom header, so keep it 0.
+   - poll C22 0x16 until BIT15 clears (do not assume a fixed delay);
+   - read MMD3 0x8064..0x8068 through C22 0x0d/0x0e indirect access;
+   - status 0 = Invalid (often because the port is still in link state).
 
 2. **端口节能休眠** — pick a port, tick/un-tick "关闭该端口的节能休眠", click 确定.
    Shows each port's current `PS_HIB_EN` state (QCA8075 debug register 0x0b
