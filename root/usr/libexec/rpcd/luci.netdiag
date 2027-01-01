@@ -240,7 +240,7 @@ eee_apply() {
 	if [ "$disable" = "1" ]; then
 		[ $(( v & 0x0006 )) -eq 0 ] || return 1
 	else
-		[ $(( v & 0x0006 )) -eq 0x0006 ] || return 1
+		[ $(( v & 0x0006 )) -eq 6 ] || return 1
 	fi
 
 	# QSDK qca803x_phy_restart_autoneg(): BMCR.ANENABLE|ANRESTART,
@@ -290,7 +290,7 @@ force_master_json() {
 		fail_json "invalid CTL1000 verify value"
 		return
 	}
-	if [ $(( v & 0x1800 )) -ne 0x1800 ]; then
+	if [ $(( v & 0x1800 )) -ne 6144 ]; then
 		fail_json "CTL1000 master force bits did not stick"
 		return
 	fi
