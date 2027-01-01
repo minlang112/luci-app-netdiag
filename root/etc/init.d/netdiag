@@ -39,4 +39,11 @@ start() {
 		phytool write "wan/$addr/29" 11 >/dev/null 2>&1
 		phytool write "wan/$addr/30" "$new" >/dev/null 2>&1
 	done
+
+	# Start memory-only PHY 0x0a health sampling after boot.
+	[ -f /usr/share/netdiag/healthd.sh ] && sh /usr/share/netdiag/healthd.sh start
+}
+
+stop() {
+	[ -f /usr/share/netdiag/healthd.sh ] && sh /usr/share/netdiag/healthd.sh stop
 }

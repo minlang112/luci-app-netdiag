@@ -24,11 +24,16 @@ var callHibernateSet = rpc.declare({
 	params: ['port', 'disable']
 });
 
+var callPhyHealth = rpc.declare({
+	object: 'luci.netdiag',
+	method: 'phy_health'
+});
+
 var PORTS = [
-	{ id: 'wan', label: 'WAN' },
-	{ id: 'lan1', label: 'LAN1' },
-	{ id: 'lan2', label: 'LAN2' },
-	{ id: 'lan3', label: 'LAN3' }
+	{ id: 'wan', label: 'WAN', addr: 4 },
+	{ id: 'lan1', label: 'LAN1', addr: 3 },
+	{ id: 'lan2', label: 'LAN2', addr: 1 },
+	{ id: 'lan3', label: 'LAN3', addr: 0 }
 ];
 
 var PAIRS = [
@@ -53,6 +58,41 @@ function errText(err) {
 	}
 }
 
+/* Parse the memory log written by /usr/share/netdiag/healthd.sh.
+ * Format per line: "<epoch> <port> <0x0a raw> <carrier_down> <speed>".
+ * The low byte of 0x0a is read-to-clear, so each sample is the number of
+ * idle errors accumulated since the previous sample. */
+function parseHealthLog(text) {
+	var result = { wan: [], lan1: [], lan2: [], lan3: [] };
+	String(text || '').split(/\r?\n/).forEach(function(line) {
+		var f = line.trim().split(/\s+/);
+		if (f.length < 5 || !result[f[1]])
+			return;
+		var ts = parseInt(f[0], 10);
+		if (isNaN(ts))
+			return;
+		var hex = String(f[2] || '').replace(/^0x/i, '');
+		var n = /^[0-9a-fA-F]+$/.test(hex) ? parseInt(hex, 16) : NaN;
+		var down = parseInt(f[3], 10);
+		var speed = parseInt(f[4], 10);
+		result[f[1]].push({
+			ts: ts,
+			rawText: f[2],
+			raw: isNaN(n) ? null : n,
+			idle: isNaN(n) ? null : (n & 0xff),
+			down: isNaN(down) ? null : down,
+			speed: isNaN(speed) ? null : speed
+		});
+	});
+	return result;
+}
+
+function fmtHealthTime(ts) {
+	var d = new Date(ts * 1000);
+	function p(n) { return n < 10 ? '0' + n : '' + n; }
+	return p(d.getHours()) + ':' + p(d.getMinutes()) + ':' + p(d.getSeconds());
+}
+
 function pairState(code) {
 	if (code === 1)
 		return { text: '正常', color: '#1a7f37', bg: '#f2fbf4', border: '#1a7f37' };
@@ -74,9 +114,12 @@ function faultLength(raw, code) {
 	if (isNaN(n))
 		return null;
 	var count;
-	if (code === 2 || code === 3)
+	/* Linux qcom-phy-lib.c qca808x_cdt_fault_length():
+	 * only SAME_SHORT uses the high byte; OPEN and cross-short use
+	 * the low byte (QCA808X_CDT_DIAG_LENGTH_CROSS_SHORT). */
+	if (code === 3)
 		count = (n >> 8) & 0xff;
-	else if (code >= 4)
+	else if (code === 2 || code >= 4)
 		count = n & 0xff;
 	else
 		return null;
@@ -158,13 +201,14 @@ return view.extend({
 				var code = codes[idx];
 				var ps = pairState(code);
 				var len = faultLength(res[pair.lenKey], code);
+				var lenText = len ? ((code === 2 ? '网线长度约 ' : '故障距离约 ') + len) : '';
 				grid.appendChild(E('div', {
 					'style': 'border:1px solid ' + ps.border + ';background:' + ps.bg +
 						';border-radius:8px;padding:10px 12px;min-height:5.5em;'
 				}, [
 					E('div', { 'style': 'font-size:12px;color:#666;' }, pair.name + '（引脚 ' + pair.pins + '）'),
 					E('div', { 'style': 'font-size:20px;font-weight:700;color:' + ps.color + ';margin:4px 0;' }, ps.text),
-					E('div', { 'style': 'font-size:13px;color:#444;min-height:1.2em;' }, len ? '故障距离约 ' + len : '')
+					E('div', { 'style': 'font-size:13px;color:#444;min-height:1.2em;' }, lenText)
 				]));
 			});
 
@@ -181,7 +225,7 @@ return view.extend({
 				grid,
 				E('p', { 'style': 'color:#666;font-size:12px;margin-top:8px;' },
 					'原始状态：' + String(res.status) +
-					' · 状态码：1=正常，0=无效(Invalid)，2=开路，3=短路，4+=串扰；故障距离 = 计数 × 0.824 米。')
+					' · 状态码：1=正常，0=无效(Invalid)，2=开路，3=短路，4+=串扰；长度 = 计数 × 0.824 米（开路为网线长度，短路/串扰为故障距离）。')
 			];
 			if (allFail)
 				nodes.push(E('div', { 'class': 'alert-message warning', 'style': 'margin-top:8px;' },
@@ -245,9 +289,9 @@ return view.extend({
 		});
 
 		cablePanel.appendChild(E('p', { 'style': 'color:#666;' },
-			'通过 802.3ah CDT 对 QCA8075 交换机端口的网线逐对检测（开路 / 短路 / 串扰与故障距离）。仅允许对无链路（link down）的端口测试；在线端口会被拒绝。'));
+			'通过 802.3ah CDT 对 QCA8075 交换机端口的网线逐对检测（开路 / 短路 / 串扰）。开路时显示网线长度，短路/串扰时显示故障距离。仅允许对无链路（link down）的端口测试；在线端口会被拒绝。'));
 		cablePanel.appendChild(E('div', { 'class': 'alert-message warning', 'style': 'margin:12px 0;' },
-			'警告：CDT 只应在无链路（link down）的端口上运行。请先拔掉网线或断开对端设备；在线端口会被拒绝。CDT 会强制 PHY 重新协商，链路可能闪断数秒；单次测试，切勿循环批量执行。'));
+			'警告：CDT 只应在无链路（link down）的端口上运行，请先关闭对端设备或关闭对端链路（link down），在线端口会被拒绝测试。'));
 		cablePanel.appendChild(E('div', { 'class': 'cbi-section' }, [
 			E('div', { 'class': 'cbi-value' }, [
 				E('label', { 'class': 'cbi-value-title' }, '端口'),
@@ -390,10 +434,187 @@ return view.extend({
 		hiberPanel.appendChild(hibBody);
 		hiberPanel.appendChild(hibMsg);
 
+		/* ---------------- PHY health tab ---------------- */
+		var healthPanel = E('div');
+		var healthBusy = false;
+		var healthTimer = null;
+		var healthBody = E('div', { 'style': 'margin-top:10px;' },
+			E('p', { 'style': 'color:#666;' }, '正在读取物理层健康数据…'));
+
+		function healthBadge(text, bg) {
+			return E('span', {
+				'style': 'display:inline-block;padding:2px 8px;border-radius:10px;background:' + bg +
+					';color:#fff;font-size:12px;margin:2px 4px 2px 0;'
+			}, text);
+		}
+
+		function healthBars(samples) {
+			var vals = samples.slice(-60).map(function(s) { return s.idle == null ? 0 : s.idle; });
+			var max = 1;
+			vals.forEach(function(v) { if (v > max) max = v; });
+			var bars = E('div', {
+				'style': 'display:flex;align-items:flex-end;gap:2px;height:38px;margin-top:4px;'
+			});
+			vals.forEach(function(v) {
+				var h = Math.max(2, Math.round(v * 36 / max));
+				bars.appendChild(E('div', {
+					'title': String(v),
+					'style': 'flex:1;min-width:2px;height:' + h + 'px;background:' +
+						(v > 0 ? '#d97706' : '#9cc3e6') + ';border-radius:1px;'
+				}));
+			});
+			return bars;
+		}
+
+		function renderHealth(res) {
+			while (healthBody.firstChild)
+				healthBody.removeChild(healthBody.firstChild);
+
+			if (!res || res.ok !== true) {
+				healthBody.appendChild(E('div', { 'class': 'alert-message warning' },
+					'读取物理层健康数据失败：' + (res && res.error ? res.error : '未知错误')));
+				return;
+			}
+
+			var byPort = parseHealthLog(res.log);
+			if (res.running !== true)
+				healthBody.appendChild(E('div', { 'class': 'alert-message warning' },
+					'后台采样守护未运行；当前没有常态化采样数据。可执行 /etc/init.d/netdiag start 启动。'));
+
+			var cards = E('div', {
+				'style': 'display:grid;grid-template-columns:repeat(auto-fit,minmax(310px,1fr));gap:12px;margin-top:12px;'
+			});
+			var any = false;
+
+			PORTS.forEach(function(p) {
+				var samples = byPort[p.id] || [];
+				var last = samples.length ? samples[samples.length - 1] : null;
+				var card = E('div', {
+					'style': 'border:1px solid #ccc;border-radius:8px;padding:10px 12px;'
+				});
+
+				card.appendChild(E('div', { 'style': 'font-weight:700;font-size:16px;' },
+					p.label + ' · PHY ' + p.addr));
+
+				if (!last) {
+					card.appendChild(E('p', { 'style': 'color:#666;' }, '暂无采样数据'));
+					cards.appendChild(card);
+					return;
+				}
+				any = true;
+
+				var speed = (last.speed != null) ? last.speed : -1;
+				card.appendChild(E('div', { 'style': 'color:#666;font-size:12px;margin-top:2px;' },
+					'链路速率：' + (speed > 0 ? speed + ' Mb/s' : '无链路') +
+					' · 最新采样：' + fmtHealthTime(last.ts) +
+					' · carrier-down：' + (last.down == null ? '?' : last.down)));
+				card.appendChild(E('div', { 'style': 'font-family:monospace;margin:6px 0;' },
+					'C22 0x0a = ' + last.rawText));
+
+				if (speed === 1000 && last.raw != null) {
+					var n = last.raw;
+					var badges = [
+						healthBadge((n & 0x2000) ? '本地接收 OK · LOCALRXOK' : '本地接收异常 · LOCALRXOK=0',
+							(n & 0x2000) ? '#1a7f37' : '#b3261e'),
+						healthBadge((n & 0x1000) ? '远端接收 OK · REMRXOK' : '远端接收异常 · REMRXOK=0',
+							(n & 0x1000) ? '#1a7f37' : '#b3261e')
+					];
+					if (n & 0x8000)
+						badges.push(healthBadge('主从协商失败 · MSFAIL', '#b3261e'));
+					else
+						badges.push(healthBadge('主从：' + ((n & 0x4000) ? 'Master' : 'Slave') + ' · MSRES', '#0969da'));
+					if (n & 0x0800)
+						badges.push(healthBadge('对端 1000BASE-T 全双工能力 · 1000FULL', '#1a7f37'));
+					if (n & 0x0400)
+						badges.push(healthBadge('对端 1000BASE-T 半双工能力 · 1000HALF', '#666'));
+					card.appendChild(E('div', {}, badges));
+				} else if (speed !== 1000) {
+					card.appendChild(E('p', { 'style': 'color:#8a6d3b;font-size:13px;' },
+						'当前不是 1000BASE-T 链路：0x0a 的高位状态位无效，仅记录原始寄存器与低 8 位采样值。'));
+				}
+
+				var total = 0;
+				samples.forEach(function(s) { if (s.idle != null) total += s.idle; });
+				card.appendChild(E('div', { 'style': 'font-size:13px;line-height:1.8em;margin-top:6px;' }, [
+					E('div', {}, '空闲误码（本次采样，读清零）：' + (last.idle == null ? '?' : last.idle)),
+					E('div', {}, '窗口累计空闲误码：' + total),
+					E('div', {}, 'carrier-down 计数：' + (last.down == null ? '?' : last.down))
+				]));
+
+				card.appendChild(E('div', { 'style': 'font-size:12px;color:#666;margin-top:6px;' },
+					'近期空闲误码增量（最近 ' + Math.min(samples.length, 60) + ' 次采样）'));
+				card.appendChild(healthBars(samples));
+				cards.appendChild(card);
+			});
+
+			if (!any) {
+				healthBody.appendChild(E('div', { 'class': 'alert-message warning' },
+					'暂无采样数据。后台采样守护启动后会在 /tmp 写入内存日志。'));
+			}
+			healthBody.appendChild(cards);
+
+			var recent = [];
+			PORTS.forEach(function(p) {
+				byPort[p.id].slice(-12).forEach(function(s) { recent.push({ p: p, s: s }); });
+			});
+			recent.sort(function(a, b) { return b.s.ts - a.s.ts; });
+			recent = recent.slice(0, 16);
+
+			if (recent.length) {
+				var tb = E('tbody');
+				recent.forEach(function(r) {
+					var s = r.s;
+					tb.appendChild(E('tr', {}, [
+						E('td', {}, fmtHealthTime(s.ts)),
+						E('td', {}, r.p.label),
+						E('td', { 'style': 'font-family:monospace;' }, s.rawText),
+						E('td', {}, s.idle == null ? '?' : String(s.idle)),
+						E('td', {}, s.down == null ? '?' : String(s.down)),
+						E('td', {}, s.speed == null ? '?' : String(s.speed))
+					]));
+				});
+				healthBody.appendChild(E('h4', { 'style': 'margin-top:16px;' }, '最近采样日志（内存）'));
+				healthBody.appendChild(E('table', { 'class': 'table', 'style': 'width:100%;' }, [
+					E('thead', {}, E('tr', {}, [
+						E('th', {}, '时间'),
+						E('th', {}, '端口'),
+						E('th', {}, '0x0a'),
+						E('th', {}, '空闲误码增量'),
+						E('th', {}, 'carrier-down'),
+						E('th', {}, '速率 Mb/s')
+					])),
+					tb
+				]));
+			}
+		}
+
+		function refreshHealth() {
+			if (healthBusy)
+				return;
+			healthBusy = true;
+			callPhyHealth().then(function(res) {
+				healthBusy = false;
+				renderHealth(res);
+			}, function(err) {
+				healthBusy = false;
+				renderHealth({ ok: false, error: errText(err) });
+			});
+		}
+
+		healthPanel.appendChild(E('p', { 'style': 'color:#666;' },
+			'读取 QCA8075 的 1000BASE-T 状态寄存器（C22 0x0a / Linux MII_STAT1000），展示 4 个端口的本地/远端接收器（均衡器）状态、主从协商及空闲误码。'));
+		healthPanel.appendChild(E('p', { 'style': 'color:#666;' },
+			'位义（Linux include/uapi/linux/mii.h）：bit15 MSFAIL=主从协商失败；bit14 MSRES=1 Master / 0 Slave；bit13 LOCALRXOK=本地接收 OK；bit12 REMRXOK=远端接收 OK；bit11/10=对端 1000BASE-T 全/半双工能力；低 8 位=Idle Error Count。高位仅在 1000BASE-T 链路时有效。'));
+		healthPanel.appendChild(E('div', {
+			'style': 'margin:8px 0;padding:8px 10px;background:#fff8e1;border:1px solid #e0c97a;border-radius:6px;font-size:13px;'
+		}, '定时记录在内存：/usr/share/netdiag/healthd.sh 每 30 秒采样一次，写入 /tmp/netdiag_phy_health.log（tmpfs；重启清空，不写闪存）。0x0a 低 8 位为读清零（Read-to-Clear），因此每次记录的是距上次采样的新增空闲误码，窗口累计为这些增量之和；carrier-down 来自 /sys/class/net/<port>/carrier_down_count（本次开机累计）。'));
+		healthPanel.appendChild(healthBody);
+
 		/* ---------------- tab bar ---------------- */
 		var tabDefs = [
 			{ id: 'cabletest', label: '线缆检测', panel: cablePanel },
-			{ id: 'hibernation', label: '端口节能休眠', panel: hiberPanel }
+			{ id: 'hibernation', label: '端口节能休眠', panel: hiberPanel },
+			{ id: 'health', label: '物理层健康', panel: healthPanel }
 		];
 		var tabButtons = {};
 		var tabBar = E('div', { 'style': 'display:flex;gap:8px;margin:12px 0;' });
@@ -407,6 +628,15 @@ return view.extend({
 				b.style.borderBottom = active ? '3px solid #0969da' : '3px solid transparent';
 				b.style.background = active ? '#f0f6ff' : '';
 			});
+
+			if (healthTimer) {
+				window.clearInterval(healthTimer);
+				healthTimer = null;
+			}
+			if (id === 'health') {
+				refreshHealth();
+				healthTimer = window.setInterval(refreshHealth, 5000);
+			}
 		}
 
 		tabDefs.forEach(function(t) {
@@ -420,15 +650,17 @@ return view.extend({
 			tabBar.appendChild(b);
 		});
 
-		showTab(window.location.hash === '#hibernation' ? 'hibernation' : 'cabletest');
+		var hashTab = window.location.hash.replace(/^#/, '');
+		showTab((hashTab === 'hibernation' || hashTab === 'health') ? hashTab : 'cabletest');
 
 		return E('div', { 'class': 'cbi-map' }, [
 			E('h2', {}, '交换机工具'),
 			E('div', { 'class': 'cbi-map-descr' },
-				'ZN-M2 / QCA8075 交换机端口工具：线缆检测（CDT）与端口 PHY 节能休眠控制。'),
+				'ZN-M2 / QCA8075 交换机端口工具：线缆检测（CDT）、端口 PHY 节能休眠控制与物理层健康。'),
 			tabBar,
 			cablePanel,
-			hiberPanel
+			hiberPanel,
+			healthPanel
 		]);
 	}
 });

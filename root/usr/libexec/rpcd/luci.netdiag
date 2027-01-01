@@ -13,6 +13,8 @@ export PATH
 BASE_IF=wan
 CDT_RESULT=/tmp/netdiag_cdt_result.json
 CDT_LOCK=/tmp/netdiag_cdt.lock
+PHY_HEALTH_LOG=/tmp/netdiag_phy_health.log
+PHY_HEALTH_PID=/tmp/netdiag_healthd.pid
 
 # Every MDIO access is bounded: a wedged PHY must never block rpcd.
 phy() {
@@ -121,6 +123,32 @@ hibernate_status_json() {
 	json_cleanup
 }
 
+# Return the memory-only PHY health log for the UI.
+# Deliberately does NOT read 0x0a: its low 8 bits are read-to-clear and
+# the healthd sampler must remain the only reader of that register.
+phy_health_json() {
+	local log="" running=0 pid
+
+	if [ -f "$PHY_HEALTH_LOG" ]; then
+		log=$(tail -n 1000 "$PHY_HEALTH_LOG" 2>/dev/null)
+	fi
+
+	if [ -f "$PHY_HEALTH_PID" ]; then
+		pid=$(cat "$PHY_HEALTH_PID" 2>/dev/null)
+		if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
+			running=1
+		fi
+	fi
+
+	json_init
+	json_add_boolean ok 1
+	json_add_boolean running "$running"
+	json_add_int interval 30
+	json_add_string log "$log"
+	json_dump
+	json_cleanup
+}
+
 # Run one CDT pass and print the result JSON to stdout.
 # Called from a detached background subshell; exit code is not used.
 cable_test_json() {
@@ -137,7 +165,7 @@ cable_test_json() {
 	# a live link may give invalid results and wedge the port.
 	carrier=$(cat "/sys/class/net/$port/carrier" 2>/dev/null)
 	if [ "$carrier" != "0" ]; then
-		fail_json "端口当前有链路（link up）。CDT 需要在无链路状态运行，请先拔掉网线或断开对端后再试。"
+		fail_json "端口当前有链路（link up）。CDT 只应在无链路（link down）的端口上运行，请先关闭对端设备或关闭对端链路（link down）后再试。"
 		return
 	fi
 
@@ -209,6 +237,8 @@ case "$1" in
 		json_close_object
 		json_add_object 'hibernate_status'
 		json_close_object
+		json_add_object 'phy_health'
+		json_close_object
 		json_add_object 'hibernate_set'
 			json_add_string 'port' 'string'
 			json_add_string 'disable' 'string'
@@ -235,7 +265,7 @@ case "$1" in
 				# Refuse to start on a live link; see cable_test_json().
 				carrier=$(cat "/sys/class/net/$port/carrier" 2>/dev/null)
 				if [ "$carrier" != "0" ]; then
-					fail_json "端口当前有链路（link up）。CDT 需要在无链路状态运行，请先拔掉网线或断开对端后再试。"
+					fail_json "端口当前有链路（link up）。CDT 只应在无链路（link down）的端口上运行，请先关闭对端设备或关闭对端链路（link down）后再试。"
 					exit 0
 				fi
 
@@ -272,6 +302,9 @@ case "$1" in
 				;;
 			hibernate_status)
 				hibernate_status_json
+				;;
+			phy_health)
+				phy_health_json
 				;;
 			hibernate_set)
 				read -r input

@@ -5,14 +5,15 @@ OpenWrt 25.12 / LibWrt LuCI application for **ZN-M2 (IPQ60xx + QCA8075)**.
 ## UI
 
 One menu item: **Network → 交换机工具** (switch tools).
-The page has two tabs:
+The page has three tabs:
 
 1. **线缆检测 (CDT)** — pick a port (WAN / LAN1 / LAN2 / LAN3) and run 802.3ah
-   Channel Diagnostics. **Only allowed on a link-down port** (unplug the cable
-   or disconnect the peer first); a port with carrier=1 is refused. The test
+   Channel Diagnostics. **Only allowed on a link-down port** (power off the
+   peer device or bring the peer link down first); a port with carrier=1 is refused. The test
    is run as a detached job (start + poll) and shows a colour-coded card for
-   each of the four cable pairs: OK / invalid / open / short / crosstalk, plus
-   fault distance (counter × 0.824 m). Single shot only.
+   each of the four cable pairs: OK / invalid / open / short / crosstalk.
+   Open shows the cable length; short/crosstalk shows the fault distance
+   (counter × 0.824 m). Single shot only.
 
    CDT procedure (per QCA8075 guidance + Linux qca807x driver):
    - do **not** write the qca808x-only MMD3 threshold registers;
@@ -20,6 +21,9 @@ The page has two tabs:
      `INTER_CHECK_DIS` in the Linux qcom header, so keep it 0.
    - poll C22 0x16 until BIT15 clears (do not assume a fixed delay);
    - read MMD3 0x8064..0x8068 through C22 0x0d/0x0e indirect access;
+   - length bytes follow Linux `qca808x_cdt_fault_length()`: SAME_SHORT
+     (code 3) uses the high byte; OPEN (code 2) and cross-short (code >= 4)
+     use the low byte;
    - status 0 = Invalid (often because the port is still in link state).
 
 2. **端口节能休眠** — pick a port, tick/un-tick "关闭该端口的节能休眠", click 确定.
@@ -27,6 +31,25 @@ The page has two tabs:
    bit 15, accessed through debug addr/data registers 29/30). Settings are
    written to `/etc/config/netdiag` and re-applied at boot by
    `/etc/init.d/netdiag`.
+
+3. **物理层健康** — visualize QCA8075 C22 register 0x0a (Linux `MII_STAT1000`)
+   for all four ports. Linux `include/uapi/linux/mii.h` bit meanings:
+   - bit15 `LPA_1000MSFAIL` — master/slave resolution failure
+   - bit14 `LPA_1000MSRES` — 1 = Master, 0 = Slave (valid on an active link)
+   - bit13 `LPA_1000LOCALRXOK` — local receiver OK
+   - bit12 `LPA_1000REMRXOK` — remote receiver OK
+   - bit11/10 `LPA_1000FULL` / `LPA_1000HALF` — link partner 1000BASE-T
+     full/half-duplex capability
+   - low 8 bits — Idle Error Count, **read-to-clear**
+
+   High bits are only valid on a 1000BASE-T link. The idle-error low byte is
+   read-to-clear and accumulates during idle gaps after gigabit link-up, so
+   the sampler is the only reader of 0x0a and each logged value is the delta
+   since the previous sample. `carrier_down_count` from sysfs is logged in
+   each sample. Logs are memory-only at `/tmp/netdiag_phy_health.log`
+   (tmpfs, cleared on reboot), sampled every 30 s by
+   `/usr/share/netdiag/healthd.sh`; the UI shows badges, an incremental
+   sparkline, window totals and the latest log rows.
 
 ## Port → PHY mapping (ZN-M2 DTS)
 
@@ -43,12 +66,13 @@ All PHYs share the MDIO bus; the backend talks to them via `phytool wan/<addr>`.
 
 ```
 Makefile
-htdocs/luci-static/resources/view/netdiag/switchtools.js   single page, two tabs
+htdocs/luci-static/resources/view/netdiag/switchtools.js   single page, three tabs
 root/etc/config/netdiag                                    per-port UCI config
-root/etc/init.d/netdiag                                    boot-time hibernation apply
+root/etc/init.d/netdiag                                    boot-time hibernation apply + healthd start
 root/usr/libexec/rpcd/luci.netdiag                         rpcd backend (+x)
 root/usr/share/luci/menu.d/luci-app-netdiag.json           one menu entry
 root/usr/share/rpcd/acl.d/luci-app-netdiag.json            ACL (uci + ubus)
+root/usr/share/netdiag/healthd.sh                         memory-only 0x0a sampler
 ```
 
 ### rpcd methods (`luci.netdiag`)
@@ -59,6 +83,8 @@ root/usr/share/rpcd/acl.d/luci-app-netdiag.json            ACL (uci + ubus)
   (`state:"running"` / done / error).
 - `hibernate_status` — read 0x0b for all ports.
 - `hibernate_set` `{port, disable}` — write bit15 (preserve other bits), save UCI.
+- `phy_health` — return `{running, interval, log}` from the tmpfs health log
+  (does not touch 0x0a itself because the low byte is read-to-clear).
 
 Every `phytool` call is wrapped in `timeout 3`; the UI polls the result every
 800 ms (max 30 s) so a slow PHY test cannot block rpcd/LuCI.
