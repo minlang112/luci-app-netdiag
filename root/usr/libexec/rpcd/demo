@@ -1,0 +1,26 @@
+#!/bin/sh
+# rpcd backend for luci-app-demo (ubus object: luci.demo)
+# rpcd invokes this script as: demo list | demo call <method> <json-args>
+
+case "$1" in
+	list)
+		cat <<'EOF'
+{
+	"status": {},
+	"reload": {}
+}
+EOF
+		;;
+	call)
+		case "$2" in
+			status)
+				enabled="$(uci -q get demo.main.enabled)"
+				[ -n "$enabled" ] || enabled=0
+				printf '{"enabled":%s}\n' "$enabled"
+				;;
+			reload)
+				printf '{"ok":true}\n'
+				;;
+		esac
+		;;
+esac

@@ -1,0 +1,7 @@
+# Sources are built on Linux - force LF everywhere
+* text=auto eol=lf
+*.lua text eol=lf
+*.js text eol=lf
+*.json text eol=lf
+*.md text eol=lf
+*.sh text eol=lf

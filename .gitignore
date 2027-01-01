@@ -1,0 +1,12 @@
+# build artifacts
+*.apk
+*.ipk
+*.opk
+*.luac
+
+# OS/editor
+.DS_Store
+Thumbs.db
+*.swp
+.idea/
+.vscode/

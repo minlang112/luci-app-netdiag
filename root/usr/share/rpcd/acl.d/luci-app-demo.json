@@ -1,0 +1,17 @@
+{
+	"luci-app-demo": {
+		"description": "Grant access to Demo UCI config and rpcd methods",
+		"read": {
+			"uci": [ "demo" ],
+			"ubus": {
+				"luci.demo": [ "status" ]
+			}
+		},
+		"write": {
+			"uci": [ "demo" ],
+			"ubus": {
+				"luci.demo": [ "reload" ]
+			}
+		}
+	}
+}

@@ -1,0 +1,14 @@
+{
+	"admin/services/demo": {
+		"title": "Demo",
+		"order": 90,
+		"action": {
+			"type": "view",
+			"path": "demo/main"
+		},
+		"depends": {
+			"acl": [ "luci-app-demo" ],
+			"uci": { "demo": true }
+		}
+	}
+}
