@@ -492,11 +492,11 @@ return view.extend({
 				var card = E('div', {
 					'style': 'border:1px solid #ccc;border-radius:8px;padding:10px 12px;'
 				});
-
-				card.appendChild(E('div', { 'style': 'font-weight:700;font-size:16px;' },
-					p.label + ' · PHY ' + p.addr));
+				var title = E('div', { 'style': 'font-weight:700;font-size:16px;' },
+					p.label + ' · PHY ' + p.addr);
 
 				if (!last) {
+					card.appendChild(title);
 					card.appendChild(E('p', { 'style': 'color:#666;' }, '暂无采样数据'));
 					cards.appendChild(card);
 					return;
@@ -504,6 +504,29 @@ return view.extend({
 				any = true;
 
 				var speed = (last.speed != null) ? last.speed : -1;
+				var noLink = (speed <= 0);
+				var slowLink = (!noLink && speed < 100);
+
+				if (noLink) {
+					card.style.background = '#fff3cd';
+					card.style.borderColor = '#d6b656';
+					card.appendChild(title);
+					card.appendChild(E('div', { 'style': 'color:#8a6d3b;font-size:13px;margin-top:6px;' },
+						'链路速率：无链路'));
+					cards.appendChild(card);
+					return;
+				}
+
+				if (slowLink) {
+					card.style.background = '#f8d7da';
+					card.style.borderColor = '#d98b93';
+					title.appendChild(E('span', {
+						'style': 'margin-left:6px;color:#b3261e;',
+						'title': '链路速率低于 100 Mb/s'
+					}, '⚠'));
+				}
+				card.appendChild(title);
+
 				card.appendChild(E('div', { 'style': 'color:#666;font-size:12px;margin-top:2px;' },
 					'链路速率：' + (speed > 0 ? speed + ' Mb/s' : '无链路') +
 					' · 最新采样：' + fmtHealthTime(last.ts) +
