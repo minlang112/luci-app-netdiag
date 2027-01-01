@@ -607,7 +607,7 @@ return view.extend({
 			'位义（Linux include/uapi/linux/mii.h）：bit15 MSFAIL=主从协商失败；bit14 MSRES=1 Master / 0 Slave；bit13 LOCALRXOK=本地接收 OK；bit12 REMRXOK=远端接收 OK；bit11/10=对端 1000BASE-T 全/半双工能力；低 8 位=Idle Error Count。高位仅在 1000BASE-T 链路时有效。'));
 		healthPanel.appendChild(E('div', {
 			'style': 'margin:8px 0;padding:8px 10px;background:#fff8e1;border:1px solid #e0c97a;border-radius:6px;font-size:13px;'
-		}, '定时记录在内存：/usr/share/netdiag/healthd.sh 每 30 秒采样一次，写入 /tmp/netdiag_phy_health.log（tmpfs；重启清空，不写闪存）。0x0a 低 8 位为读清零（Read-to-Clear），因此每次记录的是距上次采样的新增空闲误码，窗口累计为这些增量之和；carrier-down 来自 /sys/class/net/<port>/carrier_down_count（本次开机累计）。'));
+		}, '定时记录在内存：/usr/share/netdiag/healthd.sh 每 30 秒采样一次，写入 /tmp/netdiag_phy_health.log（tmpfs；重启清空，不写闪存）。0x0a 低 8 位为读清零（Read-to-Clear），因此每次记录的是距上次采样的新增空闲误码，窗口累计为这些增量之和；carrier-down 来自 /sys/class/net/*/carrier_down_count（本次开机累计）。'));
 		healthPanel.appendChild(healthBody);
 
 		/* ---------------- tab bar ---------------- */
