@@ -139,7 +139,7 @@ cable_test_json() {
 	if [ "$carrier" != "0" ]; then
 		fail_json "端口当前有链路（link up）。CDT 需要在无链路状态运行，请先拔掉网线或断开对端后再试。"
 		return
-	}
+	fi
 
 	# Start 802.3ah CDT: C22 0x16 = BIT15 (enable/test) | BIT10 (length unit).
 	# This is the sequence used by the Linux qca807x/qca808x PHY driver.
